@@ -899,8 +899,11 @@ pub const PackerGotoHandler = struct {
         }
         // Now emit code.
         try emitter.implementGotoTable();
-        // Similar to `Packed`:
-        const extreme_offset = @as(usize, @intCast(max_nonnegative_base)) + self.new_state_count;
+        // Similar to `Packed`, the runtime `Offset` type must be able to hold:
+        // - A minimum of minimum base (>= -(maximum state))
+        // - A maximum of maximum nonnegative base + maximum terminal
+        // state count - 1 is maximum state.
+        const extreme_offset = @as(usize, @intCast(max_nonnegative_base)) + (self.new_state_count - 1);
         const offset_bits = 1 + std.math.log2_int_ceil(usize, extreme_offset + 1);
         try emitter.printLine("const Offset = i{};", .{offset_bits});
         const packed_len = t_packed.items.len;
@@ -1814,12 +1817,12 @@ fn Packer(comptime Backend: type) type {
             try emitter.writeLine("const Packed = struct {");
             emitter.indent(); // struct Packed
             // The runtime `Offset` type must be able to hold:
-            // - A minimum of -total_terminals (or rather minimum base)
-            // - A maximum of maximum base + total_terminals
+            // - A minimum of minimum base
+            // - A maximum of maximum base + maximum terminal
             // - For Offset to win in peer type resolution with Token.TagSize:
-            //   a maximum of total_terminals.
-            const extreme_offset = @max(0, self.max_base) + self.symbol_spec.terminals.count;
-            std.debug.assert(extreme_offset > 0);
+            //   a maximum of maximum terminal.
+            const extreme_offset = @max(0, self.max_base) + (self.symbol_spec.terminals.count - 1);
+            std.debug.assert(extreme_offset >= 0);
             // iN range is [-2**(i-1), 2**(i-1))
             // Note the two "+1":
             const offset_bits = 1 + std.math.log2_int_ceil(usize, @as(usize, @intCast(extreme_offset)) + 1);
