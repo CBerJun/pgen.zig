@@ -26,15 +26,15 @@ pub const Driver = struct {
     pub const Error = std.mem.Allocator.Error || std.Io.Writer.Error || error{ GrammarError, ReadFailed };
 
     pub const Config = struct {
-        algorithm: Algorithm = .slr,
-        cst_owns_token: bool = false,
-        token_extra: []const []const u8 = &.{},
-        dump_cfg: bool = false,
-        dump_states: bool = false,
-        // `.graph_scan` should work fine in most cases when there aren't too
-        // many queries.
-        rr_resolver_tag: pgen_core.conflict_resolver.RRResolverTag = .graph_scan,
-        packing: pgen_core.backends.PackingTag = .@"packed",
+        algorithm: Algorithm,
+        cst_owns_token: bool,
+        token_extra: []const []const u8,
+        dump_cfg: bool,
+        dump_states: bool,
+        rr_resolver_tag: pgen_core.conflict_resolver.RRResolverTag,
+        packing: pgen_core.backends.PackingTag,
+        node_count_bits: u16,
+        indent_spaces: u8,
     };
 
     pub fn init(allocator: std.mem.Allocator, input: *std.Io.Reader, stderr: *std.Io.Writer, output: *std.Io.Writer, config: Config) @This() {
@@ -145,11 +145,15 @@ pub const Driver = struct {
         defer ds.deinit();
         const tarjan = try ds.getFirstTarjan();
         const first_reachability = try ds.getFirstReachability();
+        const indent_string = try self.allocator.alloc(u8, self.config.indent_spaces);
+        defer self.allocator.free(indent_string);
+        @memset(indent_string, ' ');
         var zig_emitter: pgen_core.backends.ZigEmitter = .{
             .out = self.output,
             .token_extra = self.config.token_extra,
             .cst_owns_token = self.config.cst_owns_token,
-            // TODO: node_count_bits support
+            .node_count_bits = self.config.node_count_bits,
+            .indent_string = indent_string,
         };
         const has_cr_runtime = conflict_resolver != null;
         switch (self.config.algorithm) {

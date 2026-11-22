@@ -16,8 +16,12 @@ const ParsedArgs = struct {
     out_file_path: []u8 = &.{},
     dump_cfg: bool = false,
     dump_states: bool = false,
+    // `.graph_scan` should work fine in most cases when there aren't too
+    // many queries.
     rr_resolver_tag: pgen.conflict_resolver.RRResolverTag = .graph_scan,
     packing: pgen.backends.PackingTag = .@"packed",
+    node_count_bits: u16 = 0,
+    indent_spaces: u8 = 4,
     help: bool = false,
 
     pub fn deinit(self: *@This()) void {
@@ -46,6 +50,8 @@ const CliParser = struct {
         \\    -token-extra CODE Extra source code to add into the `Token` struct
         \\    -rr-resolver TAG  Reduce-reduce conflict resolver (graph_scan (default), dp)
         \\    -packing TAG      Table packing strategy (packed (default), nested_switch)
+        \\    -node-count-bits BITS     A node can have at most ~2^BITS children (0 (default) means matching target's usize, and an explicit value cannot be wider than that)
+        \\    -indent N         Use N spaces as indent (default 4)
         \\    -h                Print this message and exit
         \\
         \\Debug options for developers:
@@ -160,6 +166,26 @@ const CliParser = struct {
                     self.aggregator.add(.fatal, "expected parameter following -packing", .{});
                     return error.CliParseError;
                 }
+            } else if (std.mem.eql(u8, rest, "node-count-bits")) {
+                if (self.iterator.next()) |payload| {
+                    ans.node_count_bits = std.fmt.parseInt(u16, payload, 10) catch |err| {
+                        self.reportIntParseError(err, "node-count-bits");
+                        return error.CliParseError;
+                    };
+                } else {
+                    self.aggregator.add(.fatal, "expected parameter following -node-count-bits", .{});
+                    return error.CliParseError;
+                }
+            } else if (std.mem.eql(u8, rest, "indent")) {
+                if (self.iterator.next()) |payload| {
+                    ans.node_count_bits = std.fmt.parseInt(u8, payload, 10) catch |err| {
+                        self.reportIntParseError(err, "indent");
+                        return error.CliParseError;
+                    };
+                } else {
+                    self.aggregator.add(.fatal, "expected parameter following -indent", .{});
+                    return error.CliParseError;
+                }
             } else {
                 self.aggregator.add(.fatal, "unrecognized argument -{s}", .{rest});
                 return error.CliParseError;
@@ -170,6 +196,10 @@ const CliParser = struct {
             return error.CliParseError;
         }
         return ans;
+    }
+
+    fn reportIntParseError(self: *@This(), err: std.fmt.ParseIntError, param: []const u8) void {
+        self.aggregator.add(.fatal, "-{s}: invalid integer: {s}", .{ param, @errorName(err) });
     }
 };
 
@@ -236,6 +266,8 @@ fn mainInner(init: std.process.Init, gpa: std.mem.Allocator, stderr: *std.Io.Wri
         .dump_states = cli.dump_states,
         .packing = cli.packing,
         .rr_resolver_tag = cli.rr_resolver_tag,
+        .node_count_bits = cli.node_count_bits,
+        .indent_spaces = cli.indent_spaces,
     });
     driver.go() catch |err| return switch (err) {
         error.GrammarError => error.UserError, // Already logged

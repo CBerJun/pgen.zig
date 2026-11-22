@@ -40,6 +40,14 @@ export fn pgenRun(
             else => unreachable,
         },
         .cst_owns_token = cst_owns_token,
+        .token_extra = &.{},
+        .dump_cfg = false,
+        .dump_states = false,
+        // TODO: expose these
+        .rr_resolver_tag = .graph_scan,
+        .packing = .@"packed",
+        .node_count_bits = 0,
+        .indent_spaces = 4,
     });
     driver.go() catch |err| {
         switch (err) {
