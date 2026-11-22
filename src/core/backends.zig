@@ -10,6 +10,7 @@ const std = @import("std");
 const lr0 = @import("./lr0.zig");
 const cfg = @import("./cfg.zig");
 const sym = @import("./sym.zig");
+const GrowingBitset = @import("./growing_bitset.zig").GrowingBitset;
 
 /// Generic error for indicating a cause of LR parse table conflict
 const ConflictError = error{
@@ -785,10 +786,12 @@ pub const PackerGotoHandler = struct {
         defer t_no_base.deinit(allocator);
         // Unlike in `Packer`, we can always share a base since accessing a
         // GOTO entry that has no number in it has undefined behavior.
-        // TODO: memory optimization (4 bytes for one bit?) after we have growing
-        //       bitset, maybe.
-        var t_packed: std.ArrayList(?u32) = .empty;
+        var t_packed: std.ArrayList(u32) = .empty;
         defer t_packed.deinit(allocator);
+        // Ideally we'd use an `ArrayList` of `?u32` but that'd consume 8 bytes
+        // per entry.
+        var t_packed_filled: GrowingBitset = .empty;
+        defer t_packed_filled.deinit(allocator);
         // Pack the rows into tables
         // First sort rows
         var sort_entries = try allocator.alloc(PackerSortEntry, num_nts);
@@ -863,7 +866,7 @@ pub const PackerGotoHandler = struct {
                 for (self.table[nt].items) |entry| {
                     // @intCast for 32-bit platforms:
                     const i = candidate + @as(Offset, @intCast(entry.state));
-                    if (0 < i and i < n and t_packed.items[@intCast(i)] != null) {
+                    if (0 < i and i < n and t_packed_filled.isSet(@intCast(i))) {
                         continue :candidate_check;
                     }
                 }
@@ -879,16 +882,18 @@ pub const PackerGotoHandler = struct {
             const size_to_ensure = base + @as(Offset, @intCast(sort_entry.max_column)) + 1;
             std.debug.assert(size_to_ensure > 0);
             const size_to_extend = @as(usize, @intCast(size_to_ensure)) -| n;
-            try t_packed.appendNTimes(allocator, null, size_to_extend);
+            try t_packed.appendNTimes(allocator, undefined, size_to_extend);
+            try t_packed_filled.ensureCapacity(allocator, @intCast(size_to_ensure));
             // Now fill in the packed table.
             for (self.table[nt].items) |entry| {
                 const i = base + @as(Offset, @intCast(entry.state));
                 std.debug.assert(i >= 0);
-                std.debug.assert(t_packed.items[@intCast(i)] == null);
+                std.debug.assert(!t_packed_filled.isSet(@intCast(i)));
                 t_packed.items[@intCast(i)] = entry.new_state;
+                t_packed_filled.set(@intCast(i));
             }
             // Update low_zero if some cells become occupied.
-            while (low_zero < t_packed.items.len and t_packed.items[low_zero] != null) {
+            while (low_zero < t_packed.items.len and t_packed_filled.isSet(low_zero)) {
                 low_zero += 1;
             }
         }
@@ -913,9 +918,9 @@ pub const PackerGotoHandler = struct {
         try emitter.out.writeAll("};\n");
         try emitter.writeIndent();
         try emitter.out.writeAll("const @\"packed\" = [_]StateSize{");
-        for (t_packed.items) |opt_entry| {
-            if (opt_entry) |entry| {
-                try emitter.out.print("{}", .{entry});
+        for (0..packed_len) |i| {
+            if (t_packed_filled.isSet(i)) {
+                try emitter.out.print("{}", .{t_packed.items[i]});
             } else {
                 try emitter.out.writeAll("undefined");
             }

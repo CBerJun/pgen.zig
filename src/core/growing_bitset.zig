@@ -20,9 +20,11 @@ pub const GrowingBitset = struct {
         return (n - 1) / chunk_bits + 1;
     }
 
-    pub fn initEmpty(allocator: std.mem.Allocator, n: usize) std.mem.Allocator.Error!@This() {
+    pub const empty: @This() = .{ .chunks = &.{} };
+
+    pub fn initZeroes(allocator: std.mem.Allocator, n: usize) std.mem.Allocator.Error!@This() {
         if (n == 0) {
-            return .{ .chunks = &.{} };
+            return empty;
         }
         const chunks = try allocator.alloc(Chunk, chunksNeeded(n));
         errdefer allocator.free(chunks);
@@ -30,18 +32,33 @@ pub const GrowingBitset = struct {
         return .{ .chunks = chunks };
     }
 
+    pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+        allocator.free(self.chunks);
+        self.* = undefined;
+    }
+
     /// Append 0-bits to ensure total capacity of `n`.
     pub fn ensureCapacity(self: *@This(), allocator: std.mem.Allocator, n: usize) std.mem.Allocator.Error!void {
         const original = self.chunks.len;
-        if (chunksNeeded(n) <= original) // Already satisfied
+        const needed = chunksNeeded(n);
+        if (needed <= original) // Already satisfied
             return;
-        const new_chunks = try allocator.realloc(self.chunks, original << 1);
+        var new = @max(1, original);
+        while (new < needed) {
+            new <<= 1;
+        }
+        const new_chunks = try allocator.realloc(self.chunks, new);
         self.chunks = new_chunks;
         @memset(new_chunks[original..], 0);
     }
 
     pub fn isSet(self: @This(), i: usize) bool {
         std.debug.assert(i < chunk_bits * self.chunks.len); // overflow check
-        return (self.chunks[i / chunk_bits] & (@as(Chunk, 1) << (i % chunk_bits))) > 0;
+        return (self.chunks[i / chunk_bits] & (@as(Chunk, 1) << @intCast(i % chunk_bits))) > 0;
+    }
+
+    pub fn set(self: @This(), i: usize) void {
+        std.debug.assert(i < chunk_bits * self.chunks.len); // overflow check
+        self.chunks[i / chunk_bits] |= @as(Chunk, 1) << @intCast(i % chunk_bits);
     }
 };
