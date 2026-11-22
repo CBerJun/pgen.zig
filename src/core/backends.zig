@@ -732,6 +732,47 @@ pub const PackerGotoHandler = struct {
         try self.table[nt].append(allocator, .{ .state = self.currentState(), .new_state = state });
     }
 
+    /// This is a bit different from ACTION packer's `MaterializedRow`, since
+    /// we don't need to allocate additional memory: but we do need to sort
+    /// the entries (so we sort them in place).
+    const MaterializedRow = struct {
+        /// Borrowed but sorted in place
+        entries: []Entry,
+
+        fn entryLessThan(_: void, a: Entry, b: Entry) bool {
+            return a.state < b.state;
+        }
+
+        fn init(entries: []Entry) @This() {
+            std.mem.sortUnstable(Entry, entries, {}, entryLessThan);
+            return .{ .entries = entries };
+        }
+
+        fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            _ = allocator;
+            self.* = undefined;
+        }
+
+        /// Linear scan, since we already sorted. This `mustEql` is always
+        /// accurate (an `eql` implementation is also like this).
+        fn mustEql(self: @This(), other: @This()) bool {
+            if (self.entries.len != other.entries.len)
+                return false;
+            if (self.entries.ptr == other.entries.ptr)
+                return true;
+            for (self.entries, other.entries) |a, b|
+                if (!std.meta.eql(a, b))
+                    return false;
+            return true;
+        }
+
+        fn hash(self: @This()) u64 {
+            // We can optimize a bit since `Entry` is just two `u32`s.
+            comptime std.debug.assert(std.meta.hasUniqueRepresentation(Entry));
+            return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(self.entries));
+        }
+    };
+
     /// Similar logic to `Packer`, but rejecting has undefined behavior, so
     /// more aggressive optimization can be done.
     pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, emitter: *ZigEmitter, symbol_spec: *const sym.SymbolSpec) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
@@ -770,7 +811,16 @@ pub const PackerGotoHandler = struct {
         // Now pack them in according to that order.
         var low_zero: usize = 0; // Lowest unoccupied index in packed, a nonnegative `Offset`
         var max_nonnegative_base: Offset = 0; // Nonnegative
+        var row_map: std.HashMapUnmanaged(u32, void, RowHashContext(MaterializedRow), std.hash_map.default_max_load_percentage) = .empty;
+        defer row_map.deinit(allocator);
+        var prev_sort_entry = sort_entries[0];
+        var materialized_rows = try MaterializedRows(MaterializedRow).init(allocator, num_nts);
+        defer materialized_rows.deinit();
+        const hash_context: RowHashContext(MaterializedRow) = .{
+            .materialized_rows = materialized_rows,
+        };
         for (sort_entries) |sort_entry| {
+            defer prev_sort_entry = sort_entry;
             const nt = sort_entry.row;
             if (sort_entry.isNoException()) {
                 // If row is empty (no exception), we assign undefined since no
@@ -779,6 +829,25 @@ pub const PackerGotoHandler = struct {
                 t_base[nt] = 0;
                 continue;
             }
+            // Check for identical row to share an offset
+            try materialized_rows.materializeAssert(nt, .init(self.table[nt].items));
+            if (row_map.getKeyContext(nt, hash_context)) |identical_nt| {
+                t_base[nt] = t_base[identical_nt];
+                std.debug.assert(prev_sort_entry.possiblyIdenticalWith(sort_entry));
+                materialized_rows.dematerializeAssert(nt);
+                continue;
+            }
+            // Clear the hashmap if sort entry changes (at the boundary)
+            if (!prev_sort_entry.possiblyIdenticalWith(sort_entry)) {
+                // The materialized rows can also be cleared.
+                var it = row_map.keyIterator();
+                while (it.next()) |key| {
+                    materialized_rows.dematerializeAssert(key.*);
+                }
+                row_map.clearRetainingCapacity();
+            }
+            // Record this row as this row is not already present
+            try row_map.putContext(allocator, nt, {}, hash_context);
             // Find a spot in packed table to insert the row (greedy).
             const n = t_packed.items.len;
             // Base defaults to n, when no candidate below n works.
