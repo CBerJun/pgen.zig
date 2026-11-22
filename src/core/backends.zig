@@ -1492,7 +1492,6 @@ fn Packer(comptime Backend: type) type {
         /// state+terminal index is negative, the default action is invoked.
         t_base: []Offset,
         /// Default action in each state
-        /// TODO: substantial defaults are going to be rejects?
         t_default: []CompactAction,
         /// Used base may not be reused unless two rows are exactly identical
         /// A bitset is indexed by nonnegative integers so to store negative
@@ -1888,13 +1887,23 @@ fn Packer(comptime Backend: type) type {
             }
             try emitter.out.writeAll("};\n");
 
-            try emitter.writeIndent();
-            try emitter.out.writeAll("const default = [_]CompactAction{");
-            for (self.t_default) |action| {
-                try action.emit(emitter);
-                try emitter.out.writeByte(',');
+            // Optimization: if all defaults are equal, no table needed
+            const identical_defaults = blk: {
+                const x = self.t_default[0];
+                for (self.t_default) |y|
+                    if (!std.meta.eql(x, y))
+                        break :blk false;
+                break :blk true;
+            };
+            if (!identical_defaults) {
+                try emitter.writeIndent();
+                try emitter.out.writeAll("const default = [_]CompactAction{");
+                for (self.t_default) |action| {
+                    try action.emit(emitter);
+                    try emitter.out.writeByte(',');
+                }
+                try emitter.out.writeAll("};\n");
             }
-            try emitter.out.writeAll("};\n");
 
             try emitter.writeIndent();
             try emitter.out.writeAll("const check = [_]?Token.TagSize{");
@@ -1941,9 +1950,16 @@ fn Packer(comptime Backend: type) type {
                 \\        }
                 \\    }
                 \\}
-                // \\Packed.default[state].debugPrint();
-                \\return Packed.default[state].toNonCompact();
             );
+            if (identical_defaults) {
+                try emitter.writeIndent();
+                try emitter.out.writeAll("return ");
+                try self.t_default[0].emit(emitter);
+                try emitter.out.writeAll(";\n");
+            } else {
+                // try emitter.writeLine("Packed.default[state].debugPrint();");
+                try emitter.writeLine("return Packed.default[state].toNonCompact();");
+            }
             try emitter.endMethod();
         }
     };
