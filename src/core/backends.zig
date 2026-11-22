@@ -1958,9 +1958,9 @@ fn Packer(comptime Backend: type) type {
             );
             if (identical_defaults) {
                 try emitter.writeIndent();
-                try emitter.out.writeAll("return ");
+                try emitter.out.writeAll("return @as(Packed.CompactAction, ");
                 try self.t_default[0].emit(emitter);
-                try emitter.out.writeAll(";\n");
+                try emitter.out.writeAll(").toNonCompact();\n");
             } else {
                 // try emitter.writeLine("Packed.default[state].debugPrint();");
                 try emitter.writeLine("return Packed.default[state].toNonCompact();");
