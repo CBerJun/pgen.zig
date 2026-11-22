@@ -221,10 +221,8 @@ pub const Driver = struct {
             self.config.dump_states,
         ) catch |err| return switch (err) {
             error.LrConflict => blk: {
-                // TODO: suggest the priority/precedence declarations
                 try self.stderr.writeAll(
                     \\table gen conflict: grammar is ambiguous or not compatible with the selected algorithm
-                    \\you might be able to resolve conflicts caused by ambiguous grammar using precedence or priority declaration
                     \\
                 );
                 // Both LR(0) and SLR backends have `conflict_report`.
@@ -237,6 +235,9 @@ pub const Driver = struct {
                     cfg_managed.productions,
                     sym_diagnostic,
                     cr,
+                    // Only give conflict resolution hint if not LR(0)
+                    // (LR(0) does not support conflict resolution yet)
+                    algo != .lr0,
                 );
                 break :blk error.GrammarError;
             },

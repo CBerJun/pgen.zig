@@ -204,6 +204,7 @@ pub fn conflict(
     productions: pgen_core.cfg.CfgProductions,
     sym_diagnostic: ?pgen_core.sym.DiagnosticInfo,
     report: pgen_core.backends.ReportedConflict(Item),
+    resolution_hint: bool,
 ) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
     var cfg_dumper = try CfgDumper.init(scrap_allocator, symbol_spec, productions, sym_diagnostic);
     defer cfg_dumper.deinit();
@@ -260,6 +261,68 @@ pub fn conflict(
     try nt_explain.writeAndAddAction(writer, report.action2);
     try writer.writeByte('\n');
     try nt_explain.writeAuxNtExplanation(writer);
+    // Give hints on resolving the conflict manually if appropriate.
+    if (resolution_hint) {
+        // If auxiliary nts are involved in the conflicting reduce action, the user
+        // must explicitly assign it a name before they can reduce.
+        try writer.writeAll("You may want to rewrite the grammar, or, *only if appropriate*, explicitly resolve the conflict:\n");
+        var rename_of_aux_required = false;
+        var shift_reduce: ?u1 = null;
+        for ([_]pgen_core.backends.Action{ report.action1, report.action2 }, 0..) |action, i| {
+            switch (action) {
+                .reduce => {
+                    const lhs = productions.lhs[action.reduce];
+                    if (lhs >= cfg_dumper.user_nt_count) {
+                        try writer.writeAll("  Create a nonterminal for ");
+                        try cfg_dumper.writeNt(writer, lhs);
+                        try writer.writeAll(" (perhaps with `nodeless`), so that it has a name\n");
+                        rename_of_aux_required = true;
+                    }
+                },
+                .shift => {
+                    // Record which action is shift
+                    shift_reduce = @intCast(i);
+                },
+            }
+        }
+        if (rename_of_aux_required) {
+            try writer.writeAll("  Then, do the following, replacing the placeholder nonterminal(s) with the name(s) you set.\n");
+        }
+        if (shift_reduce) |shift_index| {
+            const reduce = if (shift_index == 0) report.action2 else report.action1;
+            const nt = productions.lhs[reduce.reduce];
+            const tid = report.lookahead.?;
+            try writer.writeAll("  Create a `precedence` section if you haven't already.\n");
+            try writer.writeAll("  If we should shift: ");
+            try writer.writeAll("Add `");
+            try cfg_dumper.writeNt(writer, nt);
+            try writer.writeAll(" < ");
+            try cfg_dumper.writeToken(writer, tid);
+            try writer.writeAll("`.\n");
+            try writer.writeAll("  If we should reduce: ");
+            try writer.writeAll("Add `");
+            try cfg_dumper.writeNt(writer, nt);
+            try writer.writeAll(" > ");
+            try cfg_dumper.writeToken(writer, tid);
+            try writer.writeAll("`.\n");
+        } else { // Reduce-reduce
+            const nt1 = productions.lhs[report.action1.reduce];
+            const nt2 = productions.lhs[report.action2.reduce];
+            try writer.writeAll("  Create a `priority` section if you haven't already.\n");
+            try writer.writeAll("  If we should use action 1: ");
+            try writer.writeAll("Add `");
+            try cfg_dumper.writeNt(writer, nt1);
+            try writer.writeAll(" > ");
+            try cfg_dumper.writeNt(writer, nt2);
+            try writer.writeAll("`.\n");
+            try writer.writeAll("  If we should use action 2: ");
+            try writer.writeAll("Add `");
+            try cfg_dumper.writeNt(writer, nt1);
+            try writer.writeAll(" < ");
+            try cfg_dumper.writeNt(writer, nt2);
+            try writer.writeAll("`.\n");
+        }
+    }
 }
 
 pub fn cfg(
