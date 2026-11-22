@@ -1356,6 +1356,7 @@ fn Packer(comptime Backend: type) type {
             min_terminal: u32,
             /// Maximum terminal that is an exception
             max_terminal: u32,
+            // TODO: also sort by number of terminals if width is same?
 
             fn noException(row: u32) @This() {
                 return .{ .row = row, .min_terminal = std.math.maxInt(u32), .max_terminal = 0 };
@@ -1377,6 +1378,12 @@ fn Packer(comptime Backend: type) type {
                 const bw = b.width();
                 // Stable sort key
                 return aw > bw or (aw == bw and (a.min_terminal > b.min_terminal or (a.min_terminal == b.min_terminal and a.row < b.row)));
+            }
+
+            /// If this row *may* be identical with another row. True => perhaps,
+            /// False => definitely not.
+            fn possiblyIdenticalWith(self: @This(), other: @This()) bool {
+                return self.min_terminal == other.min_terminal and self.max_terminal == other.max_terminal;
             }
         };
 
@@ -1400,6 +1407,15 @@ fn Packer(comptime Backend: type) type {
                     .reject => try emitter.out.writeAll(".reject"),
                 }
             }
+
+            fn hash(self: @This()) u64 {
+                return switch (self) {
+                    .shift => |x| std.hash.int(x ^ 0x20261121),
+                    .reduce => |x| std.hash.int(x),
+                    .accept => 0x20261121,
+                    .reject => 0x11212026,
+                };
+            }
         };
 
         /// An entry in the compact `action` array
@@ -1418,10 +1434,134 @@ fn Packer(comptime Backend: type) type {
             fn isEmpty(self: @This()) bool {
                 return self.check == empty_check;
             }
+
+            fn eql(self: @This(), other: @This()) bool {
+                return self.check == other.check and std.meta.eql(self.action, other.action);
+            }
         };
 
         // base[i] = no_row => No base offset; always use default action.
         const no_row = std.math.minInt(Offset);
+
+        const RowHashContext = struct {
+            materialized_rows: MaterializedRows,
+
+            pub fn eql(self: @This(), a: u32, b: u32) bool {
+                const mr_a = self.materialized_rows.getAssert(a);
+                const mr_b = self.materialized_rows.getAssert(b);
+                return mr_a.mustEql(mr_b.*);
+            }
+
+            pub fn hash(self: @This(), state: u32) u64 {
+                const mr = self.materialized_rows.getAssert(state);
+                var hasher = std.hash.Wyhash.init(0);
+                hasher.update(&std.mem.toBytes(mr.default.hash()));
+                for (mr.exceptions) |entry| {
+                    hasher.update(&std.mem.toBytes(std.hash.int(entry.check) ^ entry.action.hash()));
+                }
+                return hasher.final();
+            }
+        };
+
+        const MaterializedRow = struct {
+            default: CompactAction,
+            /// Sorted exceptions
+            exceptions: []ActionEntry,
+
+            /// It is important that the ordering is total to get a stable
+            /// sort key. `check` is guaranteed to be unique in a row.
+            fn entryLessThan(_: void, a: ActionEntry, b: ActionEntry) bool {
+                std.debug.assert(!a.isEmpty() and !b.isEmpty());
+                return a.check < b.check;
+            }
+
+            fn init(allocator: std.mem.Allocator, default: CompactAction, exc_it: *Backend.ExceptionIterator) std.mem.Allocator.Error!@This() {
+                var exceptions_al: std.ArrayList(ActionEntry) = .empty;
+                errdefer exceptions_al.deinit(allocator);
+                while (exc_it.next()) |entry| {
+                    try exceptions_al.append(allocator, entry);
+                }
+                const exceptions = try exceptions_al.toOwnedSlice(allocator);
+                errdefer allocator.free(exceptions);
+                // Sort!
+                std.mem.sortUnstable(ActionEntry, exceptions, {}, entryLessThan);
+                return .{ .default = default, .exceptions = exceptions };
+            }
+
+            fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+                allocator.free(self.exceptions);
+            }
+
+            /// Compare two rows by a linear scan (since we've sorted).
+            /// It is okay for us to return false for two rows that are actually
+            /// identical, but:
+            /// 1. We must consistent
+            /// 2. This weakens the optimization of course
+            ///
+            /// So far, we always get it right except in one case: two identical
+            /// rows have distinct defaults. Remember we also need to emit the
+            /// same hash for two equal rows.
+            fn mustEql(self: @This(), other: @This()) bool {
+                if (!std.meta.eql(self.default, other.default) or self.exceptions.len != other.exceptions.len)
+                    return false;
+                if (self.exceptions.ptr == other.exceptions.ptr)
+                    return true;
+                for (self.exceptions, other.exceptions) |a, b|
+                    if (!a.eql(b))
+                        return false;
+                return true;
+            }
+        };
+
+        /// List of `MaterializedRow`. Materialize on demand.
+        /// This object's data itself is immutable once created.
+        const MaterializedRows = struct {
+            rows: []?*MaterializedRow,
+            allocator: std.mem.Allocator,
+
+            fn init(allocator: std.mem.Allocator, num_states: u32) std.mem.Allocator.Error!@This() {
+                const rows = try allocator.alloc(?*MaterializedRow, num_states);
+                errdefer allocator.free(rows);
+                @memset(rows, null);
+                return .{ .rows = rows, .allocator = allocator };
+            }
+
+            fn deinit(self: *@This()) void {
+                for (self.rows) |opt_ptr| {
+                    if (opt_ptr) |ptr| {
+                        ptr.deinit(self.allocator);
+                        self.allocator.destroy(ptr);
+                    }
+                }
+                self.allocator.free(self.rows);
+                self.* = undefined;
+            }
+
+            // Materialize `state` if not yet done.
+            fn ensureMaterialized(self: @This(), state: u32, backend: *Backend) std.mem.Allocator.Error!void {
+                if (self.rows[state] != null) {
+                    return;
+                }
+                const mr = try self.allocator.create(MaterializedRow);
+                errdefer self.allocator.destroy(mr);
+                var it = backend.rowExceptions(state);
+                mr.* = try MaterializedRow.init(self.allocator, backend.rowDefault(state), &it);
+                self.rows[state] = mr;
+            }
+
+            /// `state` must have been materialized.
+            fn getAssert(self: @This(), state: u32) *MaterializedRow {
+                return self.rows[state].?;
+            }
+
+            /// Dematerialize an already-materialized `state`.
+            fn dematerializeAssert(self: @This(), state: u32) void {
+                const mr_ptr = self.rows[state].?;
+                mr_ptr.deinit(self.allocator);
+                self.allocator.destroy(mr_ptr);
+                self.rows[state] = null;
+            }
+        };
 
         fn makePack(self: *@This()) std.mem.Allocator.Error!void {
             // Collect basic info on each row (first pass)
@@ -1440,8 +1580,24 @@ fn Packer(comptime Backend: type) type {
             }
             // Sort the rows (heuristic, widest row first inserted)
             std.mem.sortUnstable(SortEntry, sort_entries, {}, SortEntry.lessThan);
-            // Now pack the rows into arrays
+            // Now pack the rows into arrays.
+            // Maintain a hashmap of already-inserted rows, keyed by their entire
+            // row data. So that identical rows can share the same base offset.
+            // As a constant optimization we can clear the hashmap every time
+            // sort entry changes.
+            var row_map: std.HashMapUnmanaged(u32, void, RowHashContext, std.hash_map.default_max_load_percentage) = .empty;
+            defer row_map.deinit(self.allocator);
+            // This is fine since `row_map` starts out as empty anyway:
+            var prev_sort_entry = sort_entries[0];
+            // Because hash requires a sorted row comparable with another, we
+            // need to also cache the materialized rows (default + exception table).
+            var materialized_rows = try MaterializedRows.init(self.allocator, self.num_states);
+            defer materialized_rows.deinit();
+            const hash_context: RowHashContext = .{
+                .materialized_rows = materialized_rows,
+            };
             for (sort_entries) |sort_entry| {
+                defer prev_sort_entry = sort_entry;
                 const state = sort_entry.row;
                 // You always fill in the default action!
                 self.t_default[state] = self.backend.rowDefault(state);
@@ -1453,6 +1609,27 @@ fn Packer(comptime Backend: type) type {
                     self.t_base[state] = no_row;
                     continue;
                 }
+                // Check for identical row to share an offset
+                try materialized_rows.ensureMaterialized(state, self.backend);
+                if (row_map.getKeyContext(state, hash_context)) |identical_state| {
+                    self.t_base[state] = self.t_base[identical_state];
+                    std.debug.assert(prev_sort_entry.possiblyIdenticalWith(sort_entry));
+                    // We shouldn't need this row materialized any more, since
+                    // it's not added to map anyway
+                    materialized_rows.dematerializeAssert(state);
+                    continue;
+                }
+                // Clear the hashmap if sort entry changes (at the boundary)
+                if (!prev_sort_entry.possiblyIdenticalWith(sort_entry)) {
+                    // The materialized rows can also be cleared.
+                    var it = row_map.keyIterator();
+                    while (it.next()) |key| {
+                        materialized_rows.dematerializeAssert(key.*);
+                    }
+                    row_map.clearRetainingCapacity();
+                }
+                // Record this row as this row is not already present
+                try row_map.putContext(self.allocator, state, {}, hash_context);
                 // Find a spot in action table to insert the row (greedy).
                 const n = self.t_action.items.len;
                 // Base defaults to n, when no candidate below n works.
