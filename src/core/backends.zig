@@ -781,9 +781,12 @@ pub const PackerGotoHandler = struct {
         const Offset = isize;
         var t_base = try allocator.alloc(Offset, num_nts);
         defer allocator.free(t_base);
+        var t_no_base = try std.DynamicBitSetUnmanaged.initEmpty(allocator, num_nts);
+        defer t_no_base.deinit(allocator);
         // Unlike in `Packer`, we can always share a base since accessing a
         // GOTO entry that has no number in it has undefined behavior.
-        // TODO: memory optimization (4 bytes for one bit?)
+        // TODO: memory optimization (4 bytes for one bit?) after we have growing
+        //       bitset, maybe.
         var t_packed: std.ArrayList(?u32) = .empty;
         defer t_packed.deinit(allocator);
         // Pack the rows into tables
@@ -824,9 +827,9 @@ pub const PackerGotoHandler = struct {
             const nt = sort_entry.row;
             if (sort_entry.isNoException()) {
                 // If row is empty (no exception), we assign undefined since no
-                // rejection handling is needed for GOTO. That means any value
-                // works below. Use 0 to avoid overflow.
-                t_base[nt] = 0;
+                // rejection handling is needed for GOTO.
+                t_no_base.set(nt);
+                // `t_base[nt]` is undefined
                 continue;
             }
             // Check for identical row to share an offset
@@ -900,8 +903,12 @@ pub const PackerGotoHandler = struct {
         try emitter.printLine("const PackedIndex = u{};", .{packed_bits});
         try emitter.writeIndent();
         try emitter.out.writeAll("const base = [_]Offset{");
-        for (t_base) |x| {
-            try emitter.out.print("{},", .{x});
+        for (0..num_nts) |i| {
+            if (t_no_base.isSet(i)) {
+                try emitter.out.writeAll("undefined,");
+            } else {
+                try emitter.out.print("{},", .{t_base[i]});
+            }
         }
         try emitter.out.writeAll("};\n");
         try emitter.writeIndent();
@@ -1721,7 +1728,6 @@ fn Packer(comptime Backend: type) type {
                 // Cannot use range since candidate can be negative.
                 candidate_check: while (candidate < @as(Offset, @intCast(n))) : (candidate += 1) {
                     if (self.used_base.get(candidate) != null) {
-                        // TODO: identical rows can share a base
                         continue;
                     }
                     var it: Backend.ExceptionIterator = self.backend.rowExceptions(state);
