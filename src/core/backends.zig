@@ -1492,8 +1492,9 @@ fn Packer(comptime Backend: type) type {
         /// TODO: substantial defaults are going to be rejects?
         t_default: []CompactAction,
         /// Used base may not be reused unless two rows are exactly identical
-        /// TODO: replace with a growing bitset?
-        used_base: std.AutoHashMapUnmanaged(Offset, void),
+        /// A bitset is indexed by nonnegative integers so to store negative
+        /// offsets we preallocate the negative range (-largest_terminal..-1).
+        used_base: OffsetSet,
         /// The lowest base that is unoccupied (lowest `i` such that
         /// `t_action[i].isEmpty()`, or length of `t_action` if no such `i`
         /// exists). This is always nonnegative.
@@ -1505,10 +1506,43 @@ fn Packer(comptime Backend: type) type {
 
         const Offset = isize;
 
+        const OffsetSet = struct {
+            bitset: GrowingBitset,
+            preallocate_n: u32,
+
+            fn init(allocator: std.mem.Allocator, preallocate_n: u32) std.mem.Allocator.Error!@This() {
+                const bitset = try GrowingBitset.initZeroes(allocator, preallocate_n);
+                errdefer bitset.deinit(allocator);
+                return .{ .bitset = bitset, .preallocate_n = preallocate_n };
+            }
+
+            fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+                self.bitset.deinit(allocator);
+                self.* = undefined;
+            }
+
+            fn has(self: @This(), offset: Offset) bool {
+                return self.bitset.isSet(@intCast(offset + self.preallocate_n));
+            }
+
+            fn add(self: *@This(), offset: Offset) void {
+                self.bitset.set(@intCast(offset + self.preallocate_n));
+            }
+
+            fn ensurePositiveCapacity(self: *@This(), allocator: std.mem.Allocator, n: Offset) std.mem.Allocator.Error!void {
+                std.debug.assert(n >= 0);
+                return self.bitset.ensureCapacity(allocator, @as(usize, @intCast(n)) + self.preallocate_n);
+            }
+        };
+
         fn init(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, backend: *Backend, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
             const num_states = backend.numStates();
             const t_base = try allocator.alloc(Offset, num_states);
+            errdefer allocator.free(t_base);
             const t_default = try allocator.alloc(CompactAction, num_states);
+            errdefer allocator.free(t_default);
+            const used_base = try OffsetSet.init(allocator, symbol_spec.terminals.count - 1);
+            errdefer used_base.deinit(allocator);
             return .{
                 .symbol_spec = symbol_spec,
                 .productions = productions,
@@ -1517,7 +1551,7 @@ fn Packer(comptime Backend: type) type {
                 .t_action = .empty,
                 .t_base = t_base,
                 .t_default = t_default,
-                .used_base = .empty,
+                .used_base = used_base,
                 .low_zero = 0,
                 .max_base = std.math.minInt(Offset),
                 .allocator = allocator,
@@ -1732,7 +1766,7 @@ fn Packer(comptime Backend: type) type {
                 var candidate: Offset = min_candidate;
                 // Cannot use range since candidate can be negative.
                 candidate_check: while (candidate < @as(Offset, @intCast(n))) : (candidate += 1) {
-                    if (self.used_base.get(candidate) != null) {
+                    if (self.used_base.has(candidate)) {
                         continue;
                     }
                     var it: Backend.ExceptionIterator = self.backend.rowExceptions(state);
@@ -1750,13 +1784,14 @@ fn Packer(comptime Backend: type) type {
                 // Once we've found a spot, or we've decided no existing offset works
                 // as base, we can insert the row.
                 self.t_base[state] = base;
-                try self.used_base.put(self.allocator, base, {});
                 self.max_base = @max(self.max_base, base);
                 // The @intCast is necessary on 32-bit platforms:
                 const size_to_ensure = base + @as(Offset, @intCast(sort_entry.max_column)) + 1;
                 std.debug.assert(size_to_ensure > 0);
                 const size_to_extend = @as(usize, @intCast(size_to_ensure)) -| n;
                 try self.t_action.appendNTimes(self.allocator, .empty, size_to_extend);
+                try self.used_base.ensurePositiveCapacity(self.allocator, size_to_ensure);
+                self.used_base.add(base);
                 // Now fill in the action table.
                 {
                     var it: Backend.ExceptionIterator = self.backend.rowExceptions(state);
