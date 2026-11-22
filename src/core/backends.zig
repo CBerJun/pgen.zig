@@ -637,7 +637,7 @@ pub const SwitchGotoHandler = struct {
 };
 
 /// Shared packer sort key used by ACTION and GOTO table packers in heuristic
-/// row sorting.
+/// row sorting. The data precomputed in the sort pass is also reused later.
 const PackerSortEntry = struct {
     /// Nonterminal for GOTO; state for ACTION
     row: u32,
@@ -646,16 +646,22 @@ const PackerSortEntry = struct {
     min_column: u32,
     /// Maximum column that's an exception (see `noException` too)
     max_column: u32,
-    // TODO: also sort by number of exception columns if width is same?
+    /// Number of exception columns
+    num_columns: u32,
 
     /// A row that has no exception uses this special sort entry
     fn noException(row: u32) @This() {
-        return .{ .row = row, .min_column = std.math.maxInt(u32), .max_column = 0 };
+        return .{
+            .row = row,
+            .min_column = std.math.maxInt(u32),
+            .max_column = 0,
+            .num_columns = 0,
+        };
     }
 
     /// Whether this row has no exception at all
     fn isNoException(self: @This()) bool {
-        return self.max_column < self.min_column;
+        return self.num_columns == 0;
     }
 
     fn width(self: @This()) u32 {
@@ -663,18 +669,20 @@ const PackerSortEntry = struct {
         return self.max_column -| self.min_column;
     }
 
-    /// Wider rows come first.
+    /// Wider rows come first. Only compare between rows in the same table.
     fn lessThan(_: void, a: @This(), b: @This()) bool {
         const aw = a.width();
         const bw = b.width();
-        // Ensure a stable sort key
-        return aw > bw or (aw == bw and (a.min_column > b.min_column or (a.min_column == b.min_column and a.row < b.row)));
+        // Ensure a stable sort key: `row` is the unique tie-breaker.
+        // Sort first by width (wider first), then by number of columns
+        // (larger first).
+        return aw > bw or (aw == bw and (a.num_columns > b.num_columns or (a.num_columns == b.num_columns and a.row < b.row)));
     }
 
     /// If this row *may* be identical with another row. true => perhaps,
     /// false => definitely not.
     fn possiblyIdenticalWith(self: @This(), other: @This()) bool {
-        return self.min_column == other.min_column and self.max_column == other.max_column;
+        return self.min_column == other.min_column and self.max_column == other.max_column and self.num_columns == other.num_columns;
     }
 };
 
@@ -750,7 +758,12 @@ pub const PackerGotoHandler = struct {
                     min = @min(min, entry.state);
                     max = @max(max, entry.state);
                 }
-                break :blk .{ .row = nt, .min_column = min, .max_column = max };
+                break :blk .{
+                    .row = nt,
+                    .min_column = min,
+                    .max_column = max,
+                    .num_columns = @intCast(row.items.len),
+                };
             };
         }
         std.mem.sortUnstable(PackerSortEntry, sort_entries, {}, PackerSortEntry.lessThan);
@@ -1443,14 +1456,16 @@ fn Packer(comptime Backend: type) type {
                 return a.check < b.check;
             }
 
-            fn init(allocator: std.mem.Allocator, default: CompactAction, exc_it: *Backend.ExceptionIterator) std.mem.Allocator.Error!@This() {
-                var exceptions_al: std.ArrayList(ActionEntry) = .empty;
-                errdefer exceptions_al.deinit(allocator);
-                while (exc_it.next()) |entry| {
-                    try exceptions_al.append(allocator, entry);
-                }
-                const exceptions = try exceptions_al.toOwnedSlice(allocator);
+            /// `num_columns` must be equal to number of columns for this state.
+            fn init(allocator: std.mem.Allocator, default: CompactAction, exc_it: *Backend.ExceptionIterator, num_columns: u32) std.mem.Allocator.Error!@This() {
+                var exceptions = try allocator.alloc(ActionEntry, num_columns);
                 errdefer allocator.free(exceptions);
+                var i: u32 = 0;
+                while (exc_it.next()) |entry| {
+                    exceptions[i] = entry;
+                    i += 1;
+                }
+                std.debug.assert(i == num_columns);
                 // Sort!
                 std.mem.sortUnstable(ActionEntry, exceptions, {}, entryLessThan);
                 return .{ .default = default, .exceptions = exceptions };
@@ -1505,15 +1520,16 @@ fn Packer(comptime Backend: type) type {
                 self.* = undefined;
             }
 
-            // Materialize `state` if not yet done.
-            fn ensureMaterialized(self: @This(), state: u32, backend: *Backend) std.mem.Allocator.Error!void {
+            /// Materialize `state` if not yet done. Must provide a correct
+            /// number of columns for this `state`.
+            fn ensureMaterialized(self: @This(), state: u32, num_columns: u32, backend: *Backend) std.mem.Allocator.Error!void {
                 if (self.rows[state] != null) {
                     return;
                 }
                 const mr = try self.allocator.create(MaterializedRow);
                 errdefer self.allocator.destroy(mr);
                 var it = backend.rowExceptions(state);
-                mr.* = try MaterializedRow.init(self.allocator, backend.rowDefault(state), &it);
+                mr.* = try MaterializedRow.init(self.allocator, backend.rowDefault(state), &it, num_columns);
                 self.rows[state] = mr;
             }
 
@@ -1544,6 +1560,7 @@ fn Packer(comptime Backend: type) type {
                     const t = action_entry.check;
                     entry.min_column = @min(entry.min_column, t);
                     entry.max_column = @max(entry.max_column, t);
+                    entry.num_columns += 1;
                 }
             }
             // Sort the rows (heuristic, widest row first inserted)
@@ -1578,7 +1595,7 @@ fn Packer(comptime Backend: type) type {
                     continue;
                 }
                 // Check for identical row to share an offset
-                try materialized_rows.ensureMaterialized(state, self.backend);
+                try materialized_rows.ensureMaterialized(state, sort_entry.num_columns, self.backend);
                 if (row_map.getKeyContext(state, hash_context)) |identical_state| {
                     self.t_base[state] = self.t_base[identical_state];
                     std.debug.assert(prev_sort_entry.possiblyIdenticalWith(sort_entry));
