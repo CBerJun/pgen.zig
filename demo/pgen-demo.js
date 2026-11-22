@@ -6,13 +6,23 @@ WebAssembly.instantiateStreaming(fetch("pgen-bridge.wasm")).then(
     },
 );
 
-// Keep this table in sync with bridge.zig!
+// --- Keep the following tables in sync with bridge.zig!
 const algorithmMap = {
     slr: 0,
     lr0: 1,
 };
+const rrResolverMap = {
+    graph_scan: 0,
+    dp: 1,
+};
+const packingMap = {
+    packed: 0,
+    nested_switch: 1,
+};
+// ---
 
-function runPgen(input, cstOwnsToken, algorithm) {
+// Config input field validation already done
+function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountBits, indentSpaces) {
     err = (message) => ({
         stderrText: message,
         stdoutText: "",
@@ -40,7 +50,11 @@ function runPgen(input, cstOwnsToken, algorithm) {
         return err("Out of memory");
     }
     new TextEncoder().encodeInto(input, new Uint8Array(memory.buffer, inBuffer, inLen));
-    pgenRun(inBuffer, inLen, stderr, stdout, algorithmMap[algorithm], cstOwnsToken);
+    pgenRun(
+        inBuffer, inLen, stderr, stdout,
+        algorithm, cstOwnsToken, rrResolver, packing,
+        nodeCountBits, indentSpaces,
+    );
     freeBuffer(inBuffer, inLen);
 
     obtainMessage = (msg) => new TextDecoder().decode(new Uint8Array(
@@ -58,11 +72,34 @@ document.addEventListener('DOMContentLoaded', () => {
     const inputSource = document.getElementById("input-source");
     const cstOwnsToken = document.getElementById("cst-owns-token");
     const algo = document.getElementById("algo");
+    const rrResolverTag = document.getElementById("rr-resolver-tag");
+    const packing = document.getElementById("packing");
+    const nodeCountBits = document.getElementById("node-count-bits");
+    const indentSpaces = document.getElementById("indent-spaces");
     const stderrBox = document.getElementById("output-stderr");
     const stdoutBox = document.getElementById("output-stdout");
     let debounceTimer = null;
     function goParse() {
-        const {stderrText, stdoutText} = runPgen(inputSource.value, cstOwnsToken.checked, algo.value);
+        const nodeCountBitsValue = nodeCountBits.valueAsNumber;
+        console.log(nodeCountBitsValue);
+        if (!Number.isInteger(nodeCountBitsValue) || nodeCountBitsValue < nodeCountBits.min || nodeCountBitsValue > nodeCountBits.max) {
+            stderrBox.textContent = "invalid node count bits";
+            return;
+        }
+        const indentSpacesValue = indentSpaces.valueAsNumber;
+        console.log(indentSpacesValue);
+        if (!Number.isInteger(indentSpacesValue) || indentSpacesValue < indentSpaces.min || indentSpacesValue > indentSpaces.max) {
+            stderrBox.textContent = "invalid indent spaces";
+            return;
+        }
+        const {stderrText, stdoutText} = runPgen(
+            inputSource.value, cstOwnsToken.checked,
+            algorithmMap[algo.value],
+            rrResolverMap[rrResolverTag.value],
+            packingMap[packing.value],
+            nodeCountBitsValue,
+            indentSpacesValue,
+        );
         stderrBox.textContent = (stderrText.length > 0) ? stderrText : "(no error)";
         stdoutBox.textContent = (stdoutText.length > 0) ? stdoutText : "(no output)";
     }
@@ -72,6 +109,7 @@ document.addEventListener('DOMContentLoaded', () => {
         debounceTimer = setTimeout(goParse, 500);
     }
     inputSource.addEventListener('input', onInputChanged);
-    cstOwnsToken.addEventListener('change', onInputChanged);
-    algo.addEventListener('change', onInputChanged);
+    [cstOwnsToken, algo, rrResolverTag, packing, nodeCountBits, indentSpaces].forEach((x) => {
+        x.addEventListener('change', onInputChanged);
+    });
 });

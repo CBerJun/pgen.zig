@@ -14,6 +14,10 @@ export fn pgenRun(
     // Config options
     algorithm: u8,
     cst_owns_token: bool,
+    rr_resolver_tag: u8,
+    packing: u8,
+    node_count_bits: u16,
+    indent_spaces: u8,
 ) void {
     const src: []const u8 = src_ptr[0..src_len];
     var fixed_reader: std.Io.Reader = .fixed(src);
@@ -43,11 +47,20 @@ export fn pgenRun(
         .token_extra = &.{},
         .dump_cfg = false,
         .dump_states = false,
-        // TODO: expose these
-        .rr_resolver_tag = .graph_scan,
-        .packing = .@"packed",
-        .node_count_bits = 0,
-        .indent_spaces = 4,
+        .rr_resolver_tag = switch (rr_resolver_tag) {
+            // Keep this table in sync with pgen-demo.js!
+            0 => .graph_scan,
+            1 => .dp,
+            else => unreachable,
+        },
+        .packing = switch (packing) {
+            // Keep this table in sync with pgen-demo.js!
+            0 => .@"packed",
+            1 => .nested_switch,
+            else => unreachable,
+        },
+        .node_count_bits = node_count_bits,
+        .indent_spaces = indent_spaces,
     });
     driver.go() catch |err| {
         switch (err) {

@@ -104,6 +104,28 @@ precedence {
                 <option value="lr0">LR(0)</option>
             </select>
         </p>
+        <p>
+            <label for="rr-resolver-tag">Reduce-reduce resolver variant:</label>
+            <select id="rr-resolver-tag" name="rr-resolver-tag">
+                <option value="graph_scan">Graph scan</option>
+                <option value="dp">DP-based (use if there're many reduce-reduce queries)</option>
+            </select>
+        </p>
+        <p>
+            <label for="packing">Table packing strategy (Packed is most efficient):</label>
+            <select id="packing" name="packing">
+                <option value="packed">Packed</option>
+                <option value="nested_switch">Nested switch</option>
+            </select>
+        </p>
+        <p>
+            <label for="node-count-bits">Node count bits (can only have a maximum of 2^this children in a node, 0 means use usize):</label>
+            <input id="node-count-bits" type="number" name="node-count-bits" value="0" step="1" min="0" max="65535">
+        </p>
+        <p>
+            <label for="indent-spaces">Indent spaces:</label>
+            <input id="indent-spaces" type="number" name="indent-spaces" value="4" step="1" min="0" max="255">
+        </p>
         <p>Diagnostics:</p>
         <pre id="output-stderr">Errors and warnings are displayed here.</pre>
         <p>Output Zig program:</p>
