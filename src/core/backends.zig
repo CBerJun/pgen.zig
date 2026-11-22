@@ -1523,17 +1523,22 @@ fn Packer(comptime Backend: type) type {
                 self.* = undefined;
             }
 
+            fn toIndex(self: @This(), offset: Offset) usize {
+                // @as(Offset, @intCast()) needed on 32-bit platform
+                return @intCast(offset + @as(Offset, @intCast(self.preallocate_n)));
+            }
+
             fn has(self: @This(), offset: Offset) bool {
-                return self.bitset.isSet(@intCast(offset + self.preallocate_n));
+                return self.bitset.isSet(self.toIndex(offset));
             }
 
             fn add(self: *@This(), offset: Offset) void {
-                self.bitset.set(@intCast(offset + self.preallocate_n));
+                self.bitset.set(self.toIndex(offset));
             }
 
             fn ensurePositiveCapacity(self: *@This(), allocator: std.mem.Allocator, n: Offset) std.mem.Allocator.Error!void {
                 std.debug.assert(n >= 0);
-                return self.bitset.ensureCapacity(allocator, @as(usize, @intCast(n)) + self.preallocate_n);
+                return self.bitset.ensureCapacity(allocator, self.toIndex(n));
             }
         };
 
