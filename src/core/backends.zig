@@ -636,6 +636,48 @@ pub const SwitchGotoHandler = struct {
     }
 };
 
+/// Shared packer sort key used by ACTION and GOTO table packers in heuristic
+/// row sorting.
+const PackerSortEntry = struct {
+    /// Nonterminal for GOTO; state for ACTION
+    row: u32,
+    // A column is state for GOTO; lookahead terminal for ACTION.
+    /// Minimum column that's an exception (see `noException` too)
+    min_column: u32,
+    /// Maximum column that's an exception (see `noException` too)
+    max_column: u32,
+    // TODO: also sort by number of exception columns if width is same?
+
+    /// A row that has no exception uses this special sort entry
+    fn noException(row: u32) @This() {
+        return .{ .row = row, .min_column = std.math.maxInt(u32), .max_column = 0 };
+    }
+
+    /// Whether this row has no exception at all
+    fn isNoException(self: @This()) bool {
+        return self.max_column < self.min_column;
+    }
+
+    fn width(self: @This()) u32 {
+        // The only overflow case is when `noException`
+        return self.max_column -| self.min_column;
+    }
+
+    /// Wider rows come first.
+    fn lessThan(_: void, a: @This(), b: @This()) bool {
+        const aw = a.width();
+        const bw = b.width();
+        // Ensure a stable sort key
+        return aw > bw or (aw == bw and (a.min_column > b.min_column or (a.min_column == b.min_column and a.row < b.row)));
+    }
+
+    /// If this row *may* be identical with another row. true => perhaps,
+    /// false => definitely not.
+    fn possiblyIdenticalWith(self: @This(), other: @This()) bool {
+        return self.min_column == other.min_column and self.max_column == other.max_column;
+    }
+};
+
 /// Packed array GOTO table handler, similar to how ACTION tables get
 /// compressed. Theoretically, we use GOTO[state][nonterminal], but in packing
 /// it's better to index by the nonterminal first and use state as offset,
@@ -682,40 +724,6 @@ pub const PackerGotoHandler = struct {
         try self.table[nt].append(allocator, .{ .state = self.currentState(), .new_state = state });
     }
 
-    /// For sorting heuristic
-    const SortEntry = struct {
-        /// Which nonterminal?
-        row: u32,
-        /// Minimum state that is an exception
-        min_column: u32,
-        /// Maximum state that is an exception
-        max_column: u32,
-
-        fn noException(row: u32) @This() {
-            return .{ .row = row, .min_column = std.math.maxInt(u32), .max_column = 0 };
-        }
-
-        fn isNoException(self: @This()) bool {
-            return self.max_column < self.min_column;
-        }
-
-        fn width(self: @This()) u32 {
-            // The only overflow case is when `noException`
-            // Put no exceptions to last - they simply get an undefined base, since
-            // only valid GOTO queries are made (never reject). A nonterminal
-            // that does not appear in the GOTO table is also unused.
-            return self.max_column -| self.min_column;
-        }
-
-        /// Wider rows come first.
-        fn lessThan(_: void, a: @This(), b: @This()) bool {
-            const aw = a.width();
-            const bw = b.width();
-            // Stable sort key
-            return aw > bw or (aw == bw and (a.min_column > b.min_column or (a.min_column == b.min_column and a.row < b.row)));
-        }
-    };
-
     /// Similar logic to `Packer`, but rejecting has undefined behavior, so
     /// more aggressive optimization can be done.
     pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, emitter: *ZigEmitter, symbol_spec: *const sym.SymbolSpec) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
@@ -731,7 +739,7 @@ pub const PackerGotoHandler = struct {
         defer t_packed.deinit(allocator);
         // Pack the rows into tables
         // First sort rows
-        var sort_entries = try allocator.alloc(SortEntry, num_nts);
+        var sort_entries = try allocator.alloc(PackerSortEntry, num_nts);
         defer allocator.free(sort_entries);
         for (self.table, 0..) |row, i| {
             const nt: u32 = @intCast(i);
@@ -745,15 +753,15 @@ pub const PackerGotoHandler = struct {
                 break :blk .{ .row = nt, .min_column = min, .max_column = max };
             };
         }
-        std.mem.sortUnstable(SortEntry, sort_entries, {}, SortEntry.lessThan);
+        std.mem.sortUnstable(PackerSortEntry, sort_entries, {}, PackerSortEntry.lessThan);
         // Now pack them in according to that order.
         var low_zero: usize = 0; // Lowest unoccupied index in packed, a nonnegative `Offset`
         var max_nonnegative_base: Offset = 0; // Nonnegative
         for (sort_entries) |sort_entry| {
             const nt = sort_entry.row;
             if (sort_entry.isNoException()) {
-                // If row is empty (no exception), we assign undefined as
-                // mentioned in `SortEntry.lessThan`. That means any value
+                // If row is empty (no exception), we assign undefined since no
+                // rejection handling is needed for GOTO. That means any value
                 // works below. Use 0 to avoid overflow.
                 t_base[nt] = 0;
                 continue;
@@ -1347,46 +1355,6 @@ fn Packer(comptime Backend: type) type {
             self.allocator.free(self.t_default);
         }
 
-        /// For heuristic of putting wider rows in first, we must sort the rows.
-        /// This struct includes facts that allow us to sort.
-        const SortEntry = struct {
-            /// Which state?
-            row: u32,
-            /// Minimum terminal that is an exception
-            min_terminal: u32,
-            /// Maximum terminal that is an exception
-            max_terminal: u32,
-            // TODO: also sort by number of terminals if width is same?
-
-            fn noException(row: u32) @This() {
-                return .{ .row = row, .min_terminal = std.math.maxInt(u32), .max_terminal = 0 };
-            }
-
-            fn isNoException(self: @This()) bool {
-                return self.max_terminal < self.min_terminal;
-            }
-
-            fn width(self: @This()) u32 {
-                // The only overflow case is when `noException`; when we handle those
-                // does not actually matter (they don't change the pact arrays anyway).
-                return self.max_terminal -| self.min_terminal;
-            }
-
-            /// Wider rows come first.
-            fn lessThan(_: void, a: @This(), b: @This()) bool {
-                const aw = a.width();
-                const bw = b.width();
-                // Stable sort key
-                return aw > bw or (aw == bw and (a.min_terminal > b.min_terminal or (a.min_terminal == b.min_terminal and a.row < b.row)));
-            }
-
-            /// If this row *may* be identical with another row. True => perhaps,
-            /// False => definitely not.
-            fn possiblyIdenticalWith(self: @This(), other: @This()) bool {
-                return self.min_terminal == other.min_terminal and self.max_terminal == other.max_terminal;
-            }
-        };
-
         /// An action in generated compact representation.
         const CompactAction = union(enum) {
             /// State number
@@ -1565,7 +1533,7 @@ fn Packer(comptime Backend: type) type {
 
         fn makePack(self: *@This()) std.mem.Allocator.Error!void {
             // Collect basic info on each row (first pass)
-            var sort_entries = try self.allocator.alloc(SortEntry, self.num_states);
+            var sort_entries = try self.allocator.alloc(PackerSortEntry, self.num_states);
             defer self.allocator.free(sort_entries);
             for (0..self.num_states) |state_usize| {
                 const state: u32 = @intCast(state_usize);
@@ -1574,12 +1542,12 @@ fn Packer(comptime Backend: type) type {
                 var it: Backend.ExceptionIterator = self.backend.rowExceptions(state);
                 while (it.next()) |action_entry| {
                     const t = action_entry.check;
-                    entry.min_terminal = @min(entry.min_terminal, t);
-                    entry.max_terminal = @max(entry.max_terminal, t);
+                    entry.min_column = @min(entry.min_column, t);
+                    entry.max_column = @max(entry.max_column, t);
                 }
             }
             // Sort the rows (heuristic, widest row first inserted)
-            std.mem.sortUnstable(SortEntry, sort_entries, {}, SortEntry.lessThan);
+            std.mem.sortUnstable(PackerSortEntry, sort_entries, {}, PackerSortEntry.lessThan);
             // Now pack the rows into arrays.
             // Maintain a hashmap of already-inserted rows, keyed by their entire
             // row data. So that identical rows can share the same base offset.
@@ -1636,7 +1604,7 @@ fn Packer(comptime Backend: type) type {
                 var base: Offset = @intCast(n);
                 // Anything candidate before that must fail.
                 // The @intCast is necessary on 32-bit platforms:
-                const min_candidate = self.low_zero - @as(Offset, @intCast(sort_entry.min_terminal));
+                const min_candidate = self.low_zero - @as(Offset, @intCast(sort_entry.min_column));
                 var candidate: Offset = min_candidate;
                 // Cannot use range since candidate can be negative.
                 candidate_check: while (candidate < @as(Offset, @intCast(n))) : (candidate += 1) {
@@ -1662,7 +1630,7 @@ fn Packer(comptime Backend: type) type {
                 try self.used_base.put(self.allocator, base, {});
                 self.max_base = @max(self.max_base, base);
                 // The @intCast is necessary on 32-bit platforms:
-                const size_to_ensure = base + @as(Offset, @intCast(sort_entry.max_terminal)) + 1;
+                const size_to_ensure = base + @as(Offset, @intCast(sort_entry.max_column)) + 1;
                 std.debug.assert(size_to_ensure > 0);
                 const size_to_extend = @as(usize, @intCast(size_to_ensure)) -| n;
                 try self.t_action.appendNTimes(self.allocator, .empty, size_to_extend);
