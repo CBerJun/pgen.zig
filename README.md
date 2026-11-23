@@ -8,6 +8,11 @@ It takes in a plain text file describing a programming language's grammar, then 
 
 A parser takes in a string and turns it into a parse tree for further processing. [LR](https://en.wikipedia.org/wiki/LR_parser) describes a class of parsers. Not all languages can be parsed by LR parsers, but it is sufficient for most programming languages (plus, there are ways to "dig holes" in the parser so that it can do more than what an LR parser in the strict sense can do). Currently only the LR(0) and SLR variants of LR family parsers are implemented (the simplest ones :) but LR(1)/LALR will be added in the future.
 
+## Feature highlights
+
+* Packer packs LR tables into compact array representation. This reduces code size and run time.
+* Manual conflict resolution is supported, for both shift-reduce (through `precedence`) and reduce-reduce (through `priority`) conflicts.
+
 ## Using this for your project
 
 You can try out by [building](#building) the CLI. Basic usage:

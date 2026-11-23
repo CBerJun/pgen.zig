@@ -1477,7 +1477,6 @@ fn MaterializedRows(comptime MaterializedRow: type) type {
 /// /// Iterate through the exceptions (non-default columns)
 /// fn rowExceptions(self: *@This(), state: u32) ExceptionIterator
 /// ```
-/// TODO: many heuristic optimizations to be made here.
 fn Packer(comptime Backend: type) type {
     return struct {
         symbol_spec: *const sym.SymbolSpec,
