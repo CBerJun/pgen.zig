@@ -1154,14 +1154,16 @@ const Lr0ActionTablePackerBackend = struct {
         return @intCast(self.actions.len);
     }
 
-    fn rowDefault(self: *@This(), state: u32) Packer(Lr0ActionTablePackerBackend).CompactAction {
+    const QueryError = error{};
+
+    fn rowDefault(self: *@This(), state: u32) QueryError!Packer(Lr0ActionTablePackerBackend).CompactAction {
         return switch (self.actions[state]) {
             .reduce => |production| .{ .reduce = production },
             .reject, .shift => .reject,
         };
     }
 
-    fn rowExceptions(self: *@This(), state: u32) ExceptionIterator {
+    fn rowExceptions(self: *@This(), state: u32) QueryError!ExceptionIterator {
         return .{ .row = &self.actions[state], .eoi = self.eoi };
     }
 };
@@ -1303,10 +1305,8 @@ fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, productio
 /// Similar to `actionTableToActionMethodSwitch` but generate more efficient
 /// parser using constant arrays packed with data.
 fn actionTableToActionMethodPacked(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, action_table: std.ArrayList(ActionRow), emitter: *ZigEmitter, scrap_allocator: std.mem.Allocator) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
-    var backend: ActionTablePackerBackend = .{
-        .action_rows = action_table.items,
-        .eoi = symbol_spec.terminals.eoi,
-    };
+    var backend = try ActionTablePackerBackend.init(scrap_allocator, action_table.items, &symbol_spec.terminals);
+    defer backend.deinit();
     var packer = try Packer(ActionTablePackerBackend).init(symbol_spec, productions, &backend, scrap_allocator);
     defer packer.deinit();
     try packer.makePack();
@@ -1317,16 +1317,38 @@ fn actionTableToActionMethodPacked(symbol_spec: *const sym.SymbolSpec, productio
 const ActionTablePackerBackend = struct {
     /// BORROWED slice
     action_rows: []ActionRow,
-    /// EOI token ID
-    eoi: u32,
+    terminals_spec: *const sym.Terminals,
+    /// Allocator for scrap data structures
+    allocator: std.mem.Allocator,
+    /// For some rows a certain reduce group is a better default than a reject
+    /// (if the number of lookaheads in that group is larger than the number of
+    /// lookaheads leading to rejection).
+    row_default_reduce: [*]u32,
+    row_default_state: [*]DefaultState,
+    /// Indices that are rejects for each row whose default is not reject.
+    /// The entry is undefined iff `row_default_state[*]` is not `.use_reduce`.
+    row_rejects: [*][]u32,
+
+    const DefaultState = enum {
+        /// To be determined
+        tbd,
+        /// Use `.reject` as default
+        use_reject,
+        /// Use `.{.reduce = row_default_reduce[*]}` as default
+        use_reduce,
+    };
 
     const ExceptionIterator = struct {
         /// Corresponding row (borrowed)
         action_row: *const ActionRow,
         /// EOI token ID from owner
         eoi: u32,
-        /// In `shifts` or `reduce`?
-        stage: enum { shift, reduce } = .shift,
+        /// The reduce rule to exclude, because it's the default
+        exclude_reduce: ?u32,
+        /// The rejects to return (borrowed), empty if default is reject
+        rejects: []u32,
+        /// In `shifts`, `reduces` or `row_rejects[*]`?
+        stage: enum { shift, reduce, reject } = .shift,
         /// The next index to return
         i: u32 = 0,
         /// Next secondary index to return (for reduce only)
@@ -1346,39 +1368,135 @@ const ActionTablePackerBackend = struct {
                     };
                 }
             }
-            std.debug.assert(self.stage == .reduce);
-            while (self.i < self.action_row.reduces.items.len) {
-                const group = self.action_row.reduces.items[self.i];
-                if (self.j == group.lookaheads.len) {
-                    self.j = 0;
-                    self.i += 1;
-                } else {
-                    defer self.j += 1;
-                    return .{
-                        .action = .{ .reduce = group.production },
-                        .check = group.lookaheads[self.j],
-                    };
+            if (self.stage == .reduce) {
+                while (self.i < self.action_row.reduces.items.len) {
+                    const group = self.action_row.reduces.items[self.i];
+                    if (self.exclude_reduce) |er| {
+                        if (er == group.production) {
+                            self.i += 1;
+                            continue;
+                        }
+                    }
+                    if (self.j == group.lookaheads.len) {
+                        self.j = 0;
+                        self.i += 1;
+                    } else {
+                        defer self.j += 1;
+                        return .{
+                            .action = .{ .reduce = group.production },
+                            .check = group.lookaheads[self.j],
+                        };
+                    }
+                }
+                self.stage = .reject;
+                self.i = 0;
+            }
+            if (self.stage == .reject) {
+                if (self.i < self.rejects.len) {
+                    defer self.i += 1;
+                    return .{ .action = .reject, .check = self.rejects[self.i] };
                 }
             }
             return null;
         }
     };
 
+    fn init(allocator: std.mem.Allocator, action_rows: []ActionRow, terminals_spec: *const sym.Terminals) std.mem.Allocator.Error!@This() {
+        const n = action_rows.len;
+        const row_default_reduce = try allocator.alloc(u32, n);
+        errdefer allocator.free(row_default_reduce);
+        const row_default_state = try allocator.alloc(DefaultState, n);
+        errdefer allocator.free(row_default_state);
+        @memset(row_default_state, .tbd);
+        const row_rejects = try allocator.alloc([]u32, n);
+        errdefer allocator.free(row_rejects);
+        @memset(row_rejects, &.{});
+        return .{
+            .action_rows = action_rows,
+            .terminals_spec = terminals_spec,
+            .row_default_reduce = row_default_reduce.ptr,
+            .row_default_state = row_default_state.ptr,
+            .row_rejects = row_rejects.ptr,
+            .allocator = allocator,
+        };
+    }
+
+    fn deinit(self: *@This()) void {
+        const n = self.action_rows.len;
+        self.allocator.free(self.row_default_reduce[0..n]);
+        self.allocator.free(self.row_default_state[0..n]);
+        const row_rejects = self.row_rejects[0..n];
+        for (row_rejects) |slice| {
+            self.allocator.free(slice);
+        }
+        self.allocator.free(row_rejects);
+        self.* = undefined;
+    }
+
     fn numStates(self: @This()) u32 {
         return @intCast(self.action_rows.len);
     }
 
-    /// For now, always use reject as default
-    /// TODO: sometimes reduce can be a better default, analyze size of reduce
-    /// groups vs. number of reject columns
-    fn rowDefault(self: *@This(), state: u32) Packer(ActionTablePackerBackend).CompactAction {
-        _ = self;
-        _ = state;
-        return .reject;
+    /// Settle a row if not yet settled: determine its best default.
+    fn settleRow(self: *@This(), state: u32) std.mem.Allocator.Error!void {
+        if (self.row_default_state[state] != .tbd)
+            return;
+        const row = self.action_rows[state];
+        var max_reduce_len: u32 = 0;
+        var optimal_reduce: u32 = undefined; // undefined is fine since `total_rejects >= 0` is always true
+        var total_non_rejects: u32 = @intCast(row.shifts.items.len);
+        for (row.reduces.items) |reduce_group| {
+            const new_len: u32 = @intCast(reduce_group.lookaheads.len);
+            total_non_rejects += new_len;
+            if (new_len > max_reduce_len) {
+                max_reduce_len = new_len;
+                optimal_reduce = reduce_group.production;
+            }
+        }
+        const total_rejects = self.terminals_spec.count - total_non_rejects;
+        if (total_rejects >= max_reduce_len) {
+            // Reject has more entries, reject wins
+            self.row_default_state[state] = .use_reject;
+        } else {
+            var non_rejects = try std.DynamicBitSetUnmanaged.initEmpty(self.allocator, self.terminals_spec.count);
+            defer non_rejects.deinit(self.allocator);
+            for (row.shifts.items) |shift|
+                non_rejects.set(shift.terminal);
+            for (row.reduces.items) |reduce_group|
+                for (reduce_group.lookaheads) |lookahead|
+                    non_rejects.set(lookahead);
+            var rejects: std.ArrayList(u32) = .empty;
+            errdefer rejects.deinit(self.allocator);
+            var it = non_rejects.iterator(.{ .kind = .unset });
+            while (it.next()) |tid| {
+                try rejects.append(self.allocator, @intCast(tid));
+            }
+            self.row_default_state[state] = .use_reduce;
+            self.row_default_reduce[state] = optimal_reduce;
+            self.row_rejects[state] = try rejects.toOwnedSlice(self.allocator);
+        }
     }
 
-    fn rowExceptions(self: *@This(), state: u32) ExceptionIterator {
-        return .{ .action_row = &self.action_rows[state], .eoi = self.eoi };
+    const QueryError = std.mem.Allocator.Error;
+
+    fn rowDefault(self: *@This(), state: u32) QueryError!Packer(ActionTablePackerBackend).CompactAction {
+        try self.settleRow(state);
+        return switch (self.row_default_state[state]) {
+            .tbd => unreachable,
+            .use_reject => .reject,
+            .use_reduce => .{ .reduce = self.row_default_reduce[state] },
+        };
+    }
+
+    fn rowExceptions(self: *@This(), state: u32) QueryError!ExceptionIterator {
+        try self.settleRow(state);
+        const default_state = self.row_default_state[state];
+        return .{
+            .action_row = &self.action_rows[state],
+            .eoi = self.terminals_spec.eoi,
+            .exclude_reduce = if (default_state == .use_reduce) self.row_default_reduce[state] else null,
+            .rejects = if (default_state == .use_reduce) self.row_rejects[state] else &.{},
+        };
     }
 };
 
@@ -1471,11 +1589,12 @@ fn MaterializedRows(comptime MaterializedRow: type) type {
 /// const ExceptionIterator = struct {
 ///     fn next(self: *@This()) ?Packer(PackerBackend).ActionEntry
 /// };
+/// const QueryError = error {...};
 /// fn numStates(self: @This()) u32
 /// /// Default action for this state
-/// fn rowDefault(self: *@This(), state: u32) Packer(PackerBackend).CompactAction
+/// fn rowDefault(self: *@This(), state: u32) QueryError!Packer(PackerBackend).CompactAction
 /// /// Iterate through the exceptions (non-default columns)
-/// fn rowExceptions(self: *@This(), state: u32) ExceptionIterator
+/// fn rowExceptions(self: *@This(), state: u32) QueryError!ExceptionIterator
 /// ```
 fn Packer(comptime Backend: type) type {
     return struct {
@@ -1683,7 +1802,7 @@ fn Packer(comptime Backend: type) type {
             }
         };
 
-        fn makePack(self: *@This()) std.mem.Allocator.Error!void {
+        fn makePack(self: *@This()) (std.mem.Allocator.Error || Backend.QueryError)!void {
             // Collect basic info on each row (first pass)
             var sort_entries = try self.allocator.alloc(PackerSortEntry, self.num_states);
             defer self.allocator.free(sort_entries);
@@ -1691,7 +1810,7 @@ fn Packer(comptime Backend: type) type {
                 const state: u32 = @intCast(state_usize);
                 const entry = &sort_entries[state];
                 entry.* = .noException(state);
-                var it: Backend.ExceptionIterator = self.backend.rowExceptions(state);
+                var it: Backend.ExceptionIterator = try self.backend.rowExceptions(state);
                 while (it.next()) |action_entry| {
                     const t = action_entry.check;
                     entry.min_column = @min(entry.min_column, t);
@@ -1721,7 +1840,7 @@ fn Packer(comptime Backend: type) type {
                 defer prev_sort_entry = sort_entry;
                 const state = sort_entry.row;
                 // You always fill in the default action!
-                self.t_default[state] = self.backend.rowDefault(state);
+                self.t_default[state] = try self.backend.rowDefault(state);
                 if (sort_entry.isNoException()) {
                     // If row is empty (no exception), assign `no_row`. This is currently
                     // only possible with LR(0) which reduces for the entire row, or when
@@ -1732,10 +1851,11 @@ fn Packer(comptime Backend: type) type {
                 }
                 // Check for identical row to share an offset
                 {
-                    var it = self.backend.rowExceptions(state);
+                    const default = try self.backend.rowDefault(state);
+                    var it = try self.backend.rowExceptions(state);
                     var row = try MaterializedRow.init(
                         self.allocator,
-                        self.backend.rowDefault(state),
+                        default,
                         &it,
                         sort_entry.num_columns,
                     );
@@ -1774,7 +1894,7 @@ fn Packer(comptime Backend: type) type {
                     if (self.used_base.has(candidate)) {
                         continue;
                     }
-                    var it: Backend.ExceptionIterator = self.backend.rowExceptions(state);
+                    var it: Backend.ExceptionIterator = try self.backend.rowExceptions(state);
                     while (it.next()) |action_entry| {
                         // The @intCast is necessary on 32-bit platforms:
                         const i = candidate + @as(Offset, @intCast(action_entry.check));
@@ -1799,7 +1919,7 @@ fn Packer(comptime Backend: type) type {
                 self.used_base.add(base);
                 // Now fill in the action table.
                 {
-                    var it: Backend.ExceptionIterator = self.backend.rowExceptions(state);
+                    var it: Backend.ExceptionIterator = try self.backend.rowExceptions(state);
                     while (it.next()) |action_entry| {
                         const i = base + @as(Offset, @intCast(action_entry.check));
                         std.debug.assert(i >= 0);
