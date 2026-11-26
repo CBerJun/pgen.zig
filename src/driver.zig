@@ -32,7 +32,7 @@ pub const Driver = struct {
         dump_cfg: bool,
         dump_states: bool,
         rr_resolver_tag: pgen_core.conflict_resolver.RRResolverTag,
-        packing: pgen_core.backends.PackingTag,
+        packing: pgen_core.backend.PackingTag,
         node_count_bits: u16,
         indent_spaces: u8,
     };
@@ -148,7 +148,7 @@ pub const Driver = struct {
         const indent_string = try self.allocator.alloc(u8, self.config.indent_spaces);
         defer self.allocator.free(indent_string);
         @memset(indent_string, ' ');
-        var zig_emitter: pgen_core.backends.ZigEmitter = .{
+        var zig_emitter: pgen_core.backend.ZigEmitter = .{
             .out = self.output,
             .token_extra = self.config.token_extra,
             .cst_owns_token = self.config.cst_owns_token,
@@ -186,9 +186,9 @@ pub const Driver = struct {
         self: @This(),
         comptime algo: Algorithm,
         comptime has_cr: bool,
-        comptime packing: pgen_core.backends.PackingTag,
+        comptime packing: pgen_core.backend.PackingTag,
         conflict_resolver: anytype,
-        zig_emitter: *pgen_core.backends.ZigEmitter,
+        zig_emitter: *pgen_core.backend.ZigEmitter,
         ds: *pgen_core.lr0.DataStructures,
         cfg_managed: *pgen_core.ast2cfg.CfgManaged,
         tarjan: pgen_core.digraph.TarjanSccResult,
@@ -197,15 +197,15 @@ pub const Driver = struct {
     ) Error!void {
         const cr_passed = if (has_cr) conflict_resolver.? else {};
         const ConflictResolver = @TypeOf(cr_passed);
-        const goto_handler = if (packing == .@"packed") pgen_core.backends.PackerGotoHandler{} else pgen_core.backends.SwitchGotoHandler{};
+        const goto_handler = if (packing == .@"packed") pgen_core.backend.PackerGotoHandler{} else pgen_core.backend.SwitchGotoHandler{};
         const GotoHandler = @TypeOf(goto_handler);
-        var backend = if (algo == .lr0) pgen_core.backends.Lr0SwitchBackend(GotoHandler){
+        var backend = if (algo == .lr0) pgen_core.backend.Lr0SwitchBackend(GotoHandler){
             .emitter = zig_emitter,
             .goto_handler = goto_handler,
             .action_packing = packing,
         } else blk: {
             const follow_set = try ds.getFollowSet();
-            break :blk pgen_core.backends.SlrBackend(ConflictResolver, GotoHandler){
+            break :blk pgen_core.backend.SlrBackend(ConflictResolver, GotoHandler){
                 .emitter = zig_emitter,
                 .follow_sets = &follow_set,
                 .goto_handler = goto_handler,

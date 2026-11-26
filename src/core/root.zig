@@ -3,7 +3,7 @@
 //! process (see build.zig).
 
 pub const ast = @import("./ast.zig");
-pub const backends = @import("./backends.zig");
+pub const backend = @import("./backend/root.zig");
 pub const cfg = @import("./cfg.zig");
 pub const sym = @import("./sym.zig");
 pub const digraph = @import("./digraph.zig");

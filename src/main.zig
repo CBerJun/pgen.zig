@@ -19,7 +19,7 @@ const ParsedArgs = struct {
     // `.graph_scan` should work fine in most cases when there aren't too
     // many queries.
     rr_resolver_tag: pgen.conflict_resolver.RRResolverTag = .graph_scan,
-    packing: pgen.backends.PackingTag = .@"packed",
+    packing: pgen.backend.PackingTag = .@"packed",
     node_count_bits: u16 = 0,
     indent_spaces: u8 = 4,
     help: bool = false,

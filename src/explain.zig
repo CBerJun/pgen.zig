@@ -155,7 +155,7 @@ const NonterminalExplainer = struct {
         }
     }
 
-    pub fn writeAndAddAction(self: *@This(), writer: *std.Io.Writer, action: pgen_core.backends.Action) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
+    pub fn writeAndAddAction(self: *@This(), writer: *std.Io.Writer, action: pgen_core.backend.Action) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
         switch (action) {
             .shift => try writer.writeAll("shift"),
             .reduce => |prod_id| {
@@ -203,7 +203,7 @@ pub fn conflict(
     symbol_spec: pgen_core.sym.SymbolSpec,
     productions: pgen_core.cfg.CfgProductions,
     sym_diagnostic: ?pgen_core.sym.DiagnosticInfo,
-    report: pgen_core.backends.ReportedConflict(Item),
+    report: pgen_core.backend.ReportedConflict(Item),
     resolution_hint: bool,
 ) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
     var cfg_dumper = try CfgDumper.init(scrap_allocator, symbol_spec, productions, sym_diagnostic);
@@ -268,7 +268,7 @@ pub fn conflict(
         try writer.writeAll("You may want to rewrite the grammar, or, *only if appropriate*, explicitly resolve the conflict:\n");
         var rename_of_aux_required = false;
         var shift_reduce: ?u1 = null;
-        for ([_]pgen_core.backends.Action{ report.action1, report.action2 }, 0..) |action, i| {
+        for ([_]pgen_core.backend.Action{ report.action1, report.action2 }, 0..) |action, i| {
             switch (action) {
                 .reduce => {
                     const lhs = productions.lhs[action.reduce];

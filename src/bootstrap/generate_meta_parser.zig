@@ -30,7 +30,7 @@ pub fn main(init: std.process.Init) !void {
     var out_writer = file.writer(init.io, &out_buffer);
     const writer = &out_writer.interface;
 
-    var zig_emitter: pgen_core.backends.ZigEmitter = .{
+    var zig_emitter: pgen_core.backend.ZigEmitter = .{
         .out = writer,
         .token_extra = &.{
             "payload: union {",
@@ -62,10 +62,10 @@ pub fn main(init: std.process.Init) !void {
         // extensively use u32 type in source code (e.g. terminal count).
         .node_count_bits = 32,
     };
-    var backend: pgen_core.backends.SlrBackend(
+    var backend: pgen_core.backend.SlrBackend(
         // Meta parser currently does not need conflict resolution
         void,
-        pgen_core.backends.PackerGotoHandler,
+        pgen_core.backend.PackerGotoHandler,
     ) = .{
         .emitter = &zig_emitter,
         .follow_sets = &follow_set,
