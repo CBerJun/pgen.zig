@@ -208,6 +208,112 @@ Now, to specify the rule for a nonterminal, you can use `nonterminal_name: ##;`.
 
 For some examples, you can check out [examples/calculator's grammar](examples/calculator/src/grammar.txt), or [pgen.zig grammar format's own grammar (the meta grammar)](src/bootstrap/meta_grammar.txt). The precedence rule of the operators can also be found out in the meta grammar.
 
+### The output parser
+
+pgen.zig generates a Zig source file as its output on success. Following is a skeleton of the public components in the parser module:
+
+```zig
+/// A token supplied to the parser (with any additional info)
+pub const Token = struct {
+    tag: Tag,
+    // ... Any additional contents specified by -token-extra
+
+    /// A token tag you used in the grammar
+    pub const Tag = enum(...) { // The enum's underlying int size is unspecified
+        // All tags, converted to a Zig enum item in the following manner:
+        // - For a named token, its name is the enum tag name
+        // - For a literal token, the enum tag name is @"<suffix>.<content>".
+        //   Suffix can be empty.
+
+        /// There is always an EOI (end-of-input) token. It must be sent as the
+        /// final token.
+        @"$",
+    };
+
+    /// Assert this token has a certain tag
+    pub fn assertTag(self: @This(), tag: Tag) void
+    /// Convenience mapping from strings in each literal token suffix group to
+    /// the token tag. This is why literal tokens exist!
+    pub const literal_map = struct {
+        /// *Each* suffix gets one member. The empty suffix gets the name @".".
+        pub const suffix: std.StaticStringMap(Tag);
+    };
+};
+
+/// Nonterminal tags
+pub const Nonterminal = enum(...) {
+    // Each named nonterminal in your grammar that is not nodeless becomes an
+    // enum value here.
+};
+
+/// An internal node in a CST
+pub const NonterminalExpansion = struct {
+    nonterminal: Nonterminal,
+    children: []CstNode,
+
+    /// Deinit with the allocator you passed into the parser
+    pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void
+    /// Obtain a convenient iterator over its children
+    pub fn iterator(self: @This()) NtChildrenIterator
+    /// Assert the nonterminal matches `nt`, and return an iterator
+    pub fn iteratorOf(self: @This(), nt: Nonterminal) NtChildrenIterator
+};
+
+/// A node in the CST: either a leaf or an internal node.
+pub const CstNode = union(enum) {
+    leaf: Token,
+    internal: NonterminalExpansion,
+
+    /// Recursively deinit this subtree
+    pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void
+    pub fn isToken(self: @This(), tag: Token.Tag) bool
+    pub fn isNt(self: @This(), nt: Nonterminal) bool
+};
+
+pub const NtChildrenIterator = struct {
+    // ... All fields of this should be treated as opaque/private
+
+    /// Assert there's a next child and it's a leaf node (carrying a token)
+    pub fn eatToken(self: *@This()) *Token
+    /// Assert there's a next child and it's an internal node
+    pub fn eatNt(self: *@This()) *NonterminalExpansion
+    /// Assert there's a next child
+    pub fn eat(self: *@This()) *CstNode
+    /// Consume and return the next child if there's one
+    pub fn next(self: *@This()) ?*CstNode
+    /// Return the next child if there's one
+    pub fn peek(self: @This()) ?*CstNode
+    /// Assert there's a next child and skip it
+    pub fn toss(self: *@This()) void
+    /// Check if there's a next child
+    pub fn done(self: @This()) bool
+
+    pub const State: type;
+    /// Save where this iterator is currently at
+    pub fn saveState(self: @This()) State
+    /// Resume to a previously saved state on the same iterator
+    pub fn loadState(self: *@This(), state: State) void
+};
+
+/// The main LR parser.
+pub const Parser = struct {
+    // ... All fields of this should be treated as opaque/private
+
+    pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!@This()
+    pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void
+
+    pub const Error = error{PgenParseError};
+
+    /// Call after sending the last token (which must be EOI) to get the parse tree.
+    /// Caller owns the result.
+    pub fn retrieve(self: *@This()) CstNode
+    /// Feed a token to the parser. Ownership implication depends on CLI settings.
+    /// See the doc comment in the generated parser. On error, the parser should no
+    /// longer be used and deinited.
+    pub fn feed(self: *@This(), allocator: std.mem.Allocator, token: Token) (Error || std.mem.Allocator.Error)!void
+};
+```
+
 ## License
 
 Code and documentation in this repository are licensed under the Apache License, Version 2.0. See `LICENSE.txt`. You may also obtain a copy at <http://www.apache.org/licenses/LICENSE-2.0>.
