@@ -10,12 +10,8 @@ const cfg = @import("../cfg.zig");
 const ActionHandlerNoConflict = struct {
     symbol_spec: *const sym.SymbolSpec,
     productions: *const cfg.CfgProductions,
-    conflict_resolver: void,
-    // Following are for conflict reporting; they are undefined if no
-    // conflict occurred.
-    conflicting_action1: common.Action,
-    conflicting_action2: common.Action,
-    conflicting_lookahead: u32,
+    /// Borrowed
+    conflict_handler: *non_lr0.ConflictHandler(void),
 
     // --- Internal
     /// ACTION[state][terminal]
@@ -68,19 +64,16 @@ const ActionHandlerNoConflict = struct {
         }
     };
 
-    pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, conflict_resolver: void) std.mem.Allocator.Error!@This() {
+    pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, conflict_handler: *non_lr0.ConflictHandler(void)) std.mem.Allocator.Error!@This() {
         const building_row = try BuildingActionRow.init(allocator, symbol_spec.terminals.count);
         errdefer building_row.deinit(allocator);
         return .{
             .symbol_spec = symbol_spec,
             .productions = productions,
-            .conflict_resolver = conflict_resolver,
+            .conflict_handler = conflict_handler,
             .action_table = .empty,
             .current_row = building_row,
             .started_first_row = false,
-            .conflicting_action1 = undefined,
-            .conflicting_action2 = undefined,
-            .conflicting_lookahead = undefined,
         };
     }
 
@@ -108,10 +101,10 @@ const ActionHandlerNoConflict = struct {
     }
     pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: u32) ActionError!void {
         if (self.current_row.occupied.isSet(terminal)) {
-            self.conflicting_lookahead = terminal;
-            self.conflicting_action1 = .{ .shift = new_state };
             // We have to find the reduce rule that is in conflict
-            self.conflicting_action2 = .{ .reduce = self.current_row.row.?.searchForReduce(terminal).? };
+            const reduce = self.current_row.row.?.searchForReduce(terminal).?;
+            const outcome = self.conflict_handler.onShiftReduce(terminal, new_state, reduce);
+            std.debug.assert(outcome == error.LrConflict);
             return error.LrConflict;
         }
         self.current_row.occupied.set(terminal);
@@ -124,12 +117,11 @@ const ActionHandlerNoConflict = struct {
             row_copy.setIntersection(terminals);
             // If conflict, find one example lookahead to report on
             if (row_copy.findFirstSet()) |terminal| {
-                self.conflicting_lookahead = @intCast(terminal);
-                self.conflicting_action1 = .{ .reduce = production };
                 // Must be a reduce-reduce conflict since all shift calls come
                 // after the reduce call.
                 const other_reduce = self.current_row.row.?.searchForReduce(@intCast(terminal)).?;
-                self.conflicting_action2 = .{ .reduce = other_reduce };
+                const outcome = self.conflict_handler.onReduceReduce(production, other_reduce, @intCast(terminal));
+                std.debug.assert(outcome == error.LrConflict);
                 return error.LrConflict;
             }
         }
@@ -157,13 +149,6 @@ const ActionHandlerNoConflict = struct {
     }
 };
 
-// Conflict resolver template:
-// pub const Resolver = struct {
-//     pub const Error = error{};
-//     pub fn resolveShiftReduce(self: *@This(), terminal: u32, nonterminal: u32) Error!?enum{shift, reduce} {}
-//     pub fn resolveReduceReduce(self: *@This(), nonterminals: [2]u32) Error!?u1 {}
-// };
-
 /// Emit Zig code to handle any LR-style ACTION table. A `ConflictResolver_`
 /// of `void` means no conflict resolution.
 pub fn ActionHandler(comptime ConflictResolver_: type) type {
@@ -175,13 +160,8 @@ pub fn ActionHandler(comptime ConflictResolver_: type) type {
     return struct {
         symbol_spec: *const sym.SymbolSpec,
         productions: *const cfg.CfgProductions,
-        /// Optional conflict resolver
-        conflict_resolver: ConflictResolver,
-        // Following are for conflict reporting; they are undefined if no
-        // conflict occurred.
-        conflicting_action1: common.Action,
-        conflicting_action2: common.Action,
-        conflicting_lookahead: u32,
+        /// Borrowed
+        conflict_handler: *non_lr0.ConflictHandler(ConflictResolver_),
 
         // --- Internal
         /// ACTION[state][terminal]
@@ -317,7 +297,7 @@ pub fn ActionHandler(comptime ConflictResolver_: type) type {
         /// Reexport the conflict resolver type.
         pub const ConflictResolver = ConflictResolver_;
 
-        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, conflict_resolver: ConflictResolver) std.mem.Allocator.Error!@This() {
+        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, conflict_handler: *non_lr0.ConflictHandler(ConflictResolver_)) std.mem.Allocator.Error!@This() {
             const lazy = try allocator.alloc(LazyEntry, symbol_spec.terminals.count);
             errdefer allocator.free(lazy);
             const has_lazy = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
@@ -325,10 +305,7 @@ pub fn ActionHandler(comptime ConflictResolver_: type) type {
             return .{
                 .symbol_spec = symbol_spec,
                 .productions = productions,
-                .conflict_resolver = conflict_resolver,
-                .conflicting_action1 = undefined,
-                .conflicting_action2 = undefined,
-                .conflicting_lookahead = undefined,
+                .conflict_handler = conflict_handler,
                 .action_table = .empty,
                 .lazy = lazy,
                 .has_lazy = has_lazy,
@@ -379,24 +356,14 @@ pub fn ActionHandler(comptime ConflictResolver_: type) type {
                     if (existing.state == state) {
                         // Oops, reduce-reduce conflict!
                         const reduce_group = self.current_row.getReduce(existing.group_index);
-                        if (try self.conflict_resolver.resolveReduceReduce(.{
-                            self.productions.lhs[reduce_group.production],
-                            self.productions.lhs[production],
-                        })) |which| {
-                            if (which == 1) {
-                                // Replace with new reduce
-                                reduce_group.lookaheads.unset(terminal);
-                            } else {
-                                // Retain the old reduce
-                                this_rule_won = false;
-                                self.current_row.getReduce(group_index).lookaheads.unset(terminal);
-                            }
+                        const which = try self.conflict_handler.onReduceReduce(reduce_group.production, production, @intCast(terminal));
+                        if (which == 1) {
+                            // Replace with new reduce
+                            reduce_group.lookaheads.unset(terminal);
                         } else {
-                            // Unresolved conflict
-                            self.conflicting_action1 = .{ .reduce = reduce_group.production };
-                            self.conflicting_action2 = .{ .reduce = production };
-                            self.conflicting_lookahead = @intCast(terminal);
-                            return error.LrConflict;
+                            // Retain the old reduce
+                            this_rule_won = false;
+                            self.current_row.getReduce(group_index).lookaheads.unset(terminal);
                         }
                     } else {
                         // Nothing to do since the lazy entry will be
@@ -429,23 +396,16 @@ pub fn ActionHandler(comptime ConflictResolver_: type) type {
                 if (existing.state == state) {
                     // Oops, shift-reduce conflict
                     const reduce_group = self.current_row.getReduce(existing.group_index);
-                    if (try self.conflict_resolver.resolveShiftReduce(terminal, self.productions.lhs[reduce_group.production])) |x| {
-                        switch (x) {
-                            .shift => {
-                                // Replace reduce with shift
-                                reduce_group.lookaheads.unset(terminal);
-                            },
-                            .reduce => {
-                                // Retain reduce
-                                do_shift = false;
-                            },
-                        }
-                    } else {
-                        // Unresolved conflict
-                        self.conflicting_action1 = .{ .shift = new_state };
-                        self.conflicting_action2 = .{ .reduce = reduce_group.production };
-                        self.conflicting_lookahead = terminal;
-                        return error.LrConflict;
+                    const which = try self.conflict_handler.onShiftReduce(terminal, new_state, reduce_group.production);
+                    switch (which) {
+                        .shift => {
+                            // Replace reduce with shift
+                            reduce_group.lookaheads.unset(terminal);
+                        },
+                        .reduce => {
+                            // Retain reduce
+                            do_shift = false;
+                        },
                     }
                 } else { // Expired lazy entry
                     // This is optional:

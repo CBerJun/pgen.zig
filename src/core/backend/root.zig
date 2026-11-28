@@ -17,5 +17,5 @@ pub const ParserSkeleton = skeleton.ParserSkeleton;
 
 pub const PackerGotoHandler = goto_handler.PackerGotoHandler;
 pub const SwitchGotoHandler = goto_handler.SwitchGotoHandler;
-pub const Lr0Backend = lr0.Lr0Backend;
+pub const Lr0BackendNoConflict = lr0.Lr0BackendNoConflict;
 pub const SlrBackend = slr.SlrBackend;

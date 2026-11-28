@@ -439,6 +439,13 @@ pub const RRResolverOwned = struct {
     }
 };
 
+// Conflict resolver template:
+// struct {
+//     pub const Error = error{};
+//     pub fn resolveShiftReduce(self: *@This(), terminal: u32, nonterminal: u32) Error!?ShiftReduceDecision {}
+//     pub fn resolveReduceReduce(self: *@This(), nonterminals: [2]u32) Error!?u1 {}
+// };
+
 /// The final conflict resolver interface
 pub const Resolver = struct {
     // All fields are owned

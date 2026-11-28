@@ -195,7 +195,7 @@ pub const Driver = struct {
         const ConflictResolver = @TypeOf(cr_passed);
         const goto_handler = if (packing == .@"packed") pgen_core.backend.PackerGotoHandler{} else pgen_core.backend.SwitchGotoHandler{};
         const GotoHandler = @TypeOf(goto_handler);
-        var backend = if (algo == .lr0) pgen_core.backend.Lr0Backend(GotoHandler){
+        var backend = if (algo == .lr0) pgen_core.backend.Lr0BackendNoConflict(GotoHandler){
             .skeleton = parser_skeleton,
             .goto_handler = goto_handler,
             .action_packing = packing,
@@ -225,8 +225,10 @@ pub const Driver = struct {
                     \\table gen conflict: grammar is ambiguous or not compatible with the selected algorithm
                     \\
                 );
-                // Both LR(0) and SLR backends have `conflict_report`.
-                const cr = backend.conflict_report.?;
+                // All our backends have `conflict_handler`, and the report is
+                // allocated by the allocator we pass into `lr0.lr0()`.
+                var cr = backend.conflict_handler.getOwnedReport().?;
+                defer cr.free(self.allocator);
                 try explain.conflict(
                     self.allocator,
                     pgen_core.lr0.Item,
