@@ -15,5 +15,5 @@ pub const ZigEmitter = emit.ZigEmitter;
 
 pub const PackerGotoHandler = goto_handler.PackerGotoHandler;
 pub const SwitchGotoHandler = goto_handler.SwitchGotoHandler;
-pub const Lr0SwitchBackend = lr0.Lr0SwitchBackend;
+pub const Lr0Backend = lr0.Lr0Backend;
 pub const SlrBackend = slr.SlrBackend;

@@ -36,8 +36,7 @@ pub const Lr0ActionRow = union(enum) {
 
 /// Naive LR(0) backend that emits Zig source with
 /// **no conflict resolution** using switch statements for all mappings.
-/// TODO: Get rid of the "switch" in name
-pub fn Lr0SwitchBackend(comptime GotoHandler: type) type {
+pub fn Lr0Backend(comptime GotoHandler: type) type {
     return struct {
         emitter: *emit.ZigEmitter,
         // Internal fields:

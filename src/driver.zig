@@ -199,7 +199,7 @@ pub const Driver = struct {
         const ConflictResolver = @TypeOf(cr_passed);
         const goto_handler = if (packing == .@"packed") pgen_core.backend.PackerGotoHandler{} else pgen_core.backend.SwitchGotoHandler{};
         const GotoHandler = @TypeOf(goto_handler);
-        var backend = if (algo == .lr0) pgen_core.backend.Lr0SwitchBackend(GotoHandler){
+        var backend = if (algo == .lr0) pgen_core.backend.Lr0Backend(GotoHandler){
             .emitter = zig_emitter,
             .goto_handler = goto_handler,
             .action_packing = packing,
