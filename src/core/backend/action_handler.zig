@@ -21,9 +21,6 @@ const ActionHandlerNoConflict = struct {
     /// If we've started the first ACTION row.
     started_first_row: bool,
 
-    /// Reexport the conflict resolver type.
-    pub const ConflictResolver = void;
-
     /// A row in an ACTION table that is *being built*.
     const BuildingActionRow = struct {
         /// Length is number of terminals; records if each terminal has a
@@ -149,10 +146,10 @@ const ActionHandlerNoConflict = struct {
     }
 };
 
-/// Emit Zig code to handle any LR-style ACTION table. A `ConflictResolver_`
+/// Emit Zig code to handle any LR-style ACTION table. A `ConflictResolver`
 /// of `void` means no conflict resolution.
-pub fn ActionHandler(comptime ConflictResolver_: type) type {
-    if (ConflictResolver_ == void) {
+pub fn ActionHandler(comptime ConflictResolver: type) type {
+    if (ConflictResolver == void) {
         // We have specialized the case when no conflict resolution is needed
         // (optimized code/data model).
         return ActionHandlerNoConflict;
@@ -161,7 +158,7 @@ pub fn ActionHandler(comptime ConflictResolver_: type) type {
         symbol_spec: *const sym.SymbolSpec,
         productions: *const cfg.CfgProductions,
         /// Borrowed
-        conflict_handler: *non_lr0.ConflictHandler(ConflictResolver_),
+        conflict_handler: *non_lr0.ConflictHandler(ConflictResolver),
 
         // --- Internal
         /// ACTION[state][terminal]
@@ -294,10 +291,7 @@ pub fn ActionHandler(comptime ConflictResolver_: type) type {
             }
         };
 
-        /// Reexport the conflict resolver type.
-        pub const ConflictResolver = ConflictResolver_;
-
-        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, conflict_handler: *non_lr0.ConflictHandler(ConflictResolver_)) std.mem.Allocator.Error!@This() {
+        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, conflict_handler: *non_lr0.ConflictHandler(ConflictResolver)) std.mem.Allocator.Error!@This() {
             const lazy = try allocator.alloc(LazyEntry, symbol_spec.terminals.count);
             errdefer allocator.free(lazy);
             const has_lazy = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
