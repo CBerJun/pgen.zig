@@ -3,7 +3,7 @@
 const std = @import("std");
 
 const common = @import("./common.zig");
-const ZigEmitter = @import("./emit.zig").ZigEmitter;
+const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
 const packer_common = @import("./packer.zig");
 const sym = @import("../sym.zig");
 const cfg = @import("../cfg.zig");
@@ -83,26 +83,26 @@ pub const ActionRow = struct {
 
 /// Convert action table (`std.ArrayList(ActionRow)`) into `Parser.action`
 /// method in generated parser, using nested `switch` (naive).
-pub fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, action_table: std.ArrayList(ActionRow), emitter: *ZigEmitter) std.Io.Writer.Error!void {
+pub fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, action_table: std.ArrayList(ActionRow), skeleton: *ParserSkeleton) std.Io.Writer.Error!void {
     const num_states: u32 = @intCast(action_table.items.len);
-    const state_bits = emitter.stateBits(num_states);
-    const tag_bits = emitter.tagBackingIntBits(symbol_spec);
-    try emitter.implementAction();
-    try emitter.writeLine("return switch (state) {");
-    emitter.indent(); // outer switch
+    const state_bits = skeleton.stateBits(num_states);
+    const tag_bits = skeleton.tagBackingIntBits(symbol_spec);
+    try skeleton.implementAction();
+    try skeleton.z.writeLine("return switch (state) {");
+    skeleton.z.indent(); // outer switch
     for (action_table.items, 0..) |action_row, state| {
-        try emitter.writeIndent();
-        try emitter.out.print("{} => switch (lookahead) {{", .{state});
+        try skeleton.z.writeIndent();
+        try skeleton.z.out.print("{} => switch (lookahead) {{", .{state});
         var terminals_written: u32 = @intCast(action_row.shifts.items.len);
         for (action_row.shifts.items) |shift_entry| {
-            try emitter.out.print("{} => ", .{shift_entry.terminal});
+            try skeleton.z.out.print("{} => ", .{shift_entry.terminal});
             if (shift_entry.terminal == symbol_spec.terminals.eoi) { // Accept
                 @branchHint(.unlikely);
-                try emitter.out.writeAll(".accept");
+                try skeleton.z.out.writeAll(".accept");
             } else {
-                try emitter.writeShiftAction(shift_entry.state);
+                try skeleton.writeShiftAction(shift_entry.state);
             }
-            try emitter.out.writeAll(", ");
+            try skeleton.z.out.writeAll(", ");
         }
         for (action_row.reduces.items) |reduce_group| {
             // Lookahead set may become empty due to conflict resolution
@@ -112,37 +112,37 @@ pub fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, produ
             }
             // The benefit of grouping reduce actions :)
             for (reduce_group.lookaheads) |terminal| {
-                try emitter.out.print("{},", .{terminal});
+                try skeleton.z.out.print("{},", .{terminal});
             }
-            try emitter.out.writeAll(" => ");
-            try emitter.writeReduceAction(productions, reduce_group.production);
-            try emitter.out.writeAll(", ");
+            try skeleton.z.out.writeAll(" => ");
+            try skeleton.writeReduceAction(productions, reduce_group.production);
+            try skeleton.z.out.writeAll(", ");
             terminals_written += @intCast(reduce_group.lookaheads.len);
         }
         // Zig disallows extraneous else prong
         if (terminals_written < (@as(u32, 1) << @intCast(tag_bits))) {
-            try emitter.out.writeAll("else => .reject");
+            try skeleton.z.out.writeAll("else => .reject");
         }
-        try emitter.out.writeAll("},\n");
+        try skeleton.z.out.writeAll("},\n");
     }
     // Zig disallows extraneous else prong
     if (num_states < (@as(usize, 1) << @intCast(state_bits))) {
-        try emitter.writeLine("else => unreachable");
+        try skeleton.z.writeLine("else => unreachable");
     }
-    emitter.dedent(); // end outer switch
-    try emitter.writeLine("};");
-    try emitter.endMethod();
+    skeleton.z.dedent(); // end outer switch
+    try skeleton.z.writeLine("};");
+    try skeleton.endMethod();
 }
 
 /// Similar to `actionTableToActionMethodSwitch` but generate more efficient
 /// parser using constant arrays packed with data.
-pub fn actionTableToActionMethodPacked(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, action_table: std.ArrayList(ActionRow), emitter: *ZigEmitter, scrap_allocator: std.mem.Allocator) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
+pub fn actionTableToActionMethodPacked(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, action_table: std.ArrayList(ActionRow), skeleton: *ParserSkeleton, scrap_allocator: std.mem.Allocator) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
     var backend = try ActionTablePackerBackend.init(scrap_allocator, action_table.items, &symbol_spec.terminals);
     defer backend.deinit();
     var packer = try packer_common.Packer(ActionTablePackerBackend).init(symbol_spec, productions, &backend, scrap_allocator);
     defer packer.deinit();
     try packer.makePack();
-    try packer.emit(emitter);
+    try packer.emit(skeleton);
 }
 
 /// `Packer` backend for `[]ActionRow` representation of ACTION table.

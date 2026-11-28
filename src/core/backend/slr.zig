@@ -4,7 +4,7 @@ const std = @import("std");
 
 const common = @import("./common.zig");
 const non_lr0 = @import("./non_lr0.zig");
-const ZigEmitter = @import("./emit.zig").ZigEmitter;
+const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
 const ActionHandler = @import("./action_handler.zig").ActionHandler;
 const lr0_core = @import("../lr0.zig");
 const sym = @import("../sym.zig");
@@ -14,7 +14,7 @@ const cfg = @import("../cfg.zig");
 pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) type {
     return struct {
         /// Controls output of source code
-        emitter: *ZigEmitter,
+        skeleton: *ParserSkeleton,
         /// Precomputed FOLLOW sets for SLR
         follow_sets: *const lr0_core.DpBasedSets,
         /// Conflict resolver to forward to the action handler (borrowed)
@@ -110,15 +110,15 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             };
         }
         pub fn endTableGen(self: *@This()) Error!void {
-            try self.emitter.writeProlog(self.symbol_spec, self.productions);
+            try self.skeleton.writeProlog(self.symbol_spec, self.productions);
             try self.action_handler.done(self.allocator);
             try switch (self.action_packing) {
-                .@"packed" => non_lr0.actionTableToActionMethodPacked(self.symbol_spec, self.productions, self.action_handler.action_table, self.emitter, self.allocator),
-                .nested_switch => non_lr0.actionTableToActionMethodSwitch(self.symbol_spec, self.productions, self.action_handler.action_table, self.emitter),
+                .@"packed" => non_lr0.actionTableToActionMethodPacked(self.symbol_spec, self.productions, self.action_handler.action_table, self.skeleton, self.allocator),
+                .nested_switch => non_lr0.actionTableToActionMethodSwitch(self.symbol_spec, self.productions, self.action_handler.action_table, self.skeleton),
             };
-            try self.goto_handler.writeGotoMethod(self.allocator, self.emitter, self.symbol_spec);
+            try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, self.symbol_spec);
             const num_states: u32 = @intCast(self.states.?.items.len);
-            try self.emitter.writeEpilog(num_states);
+            try self.skeleton.writeEpilog(num_states);
         }
     };
 }

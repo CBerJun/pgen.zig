@@ -145,16 +145,12 @@ pub const Driver = struct {
         defer ds.deinit();
         const tarjan = try ds.getFirstTarjan();
         const first_reachability = try ds.getFirstReachability();
-        const indent_string = try self.allocator.alloc(u8, self.config.indent_spaces);
-        defer self.allocator.free(indent_string);
-        @memset(indent_string, ' ');
-        var zig_emitter: pgen_core.backend.ZigEmitter = .{
-            .out = self.output,
+        var zig_emitter: pgen_core.backend.ZigGenerator = .init(self.output, self.config.indent_spaces);
+        var parser_skeleton: pgen_core.backend.ParserSkeleton = .init(&zig_emitter, .{
             .token_extra = self.config.token_extra,
             .cst_owns_token = self.config.cst_owns_token,
             .node_count_bits = self.config.node_count_bits,
-            .indent_string = indent_string,
-        };
+        });
         const has_cr_runtime = conflict_resolver != null;
         switch (self.config.algorithm) {
             // Trick to force `algo` to be comptime available.
@@ -169,7 +165,7 @@ pub const Driver = struct {
                         }
                         switch (self.config.packing) {
                             inline else => |packing| {
-                                try self.goBackend(algo, has_cr, packing, conflict_resolver, &zig_emitter, &ds, &cfg_managed, tarjan, first_reachability, sym_diagnostic);
+                                try self.goBackend(algo, has_cr, packing, conflict_resolver, &parser_skeleton, &ds, &cfg_managed, tarjan, first_reachability, sym_diagnostic);
                             },
                         }
                     },
@@ -188,7 +184,7 @@ pub const Driver = struct {
         comptime has_cr: bool,
         comptime packing: pgen_core.backend.PackingTag,
         conflict_resolver: anytype,
-        zig_emitter: *pgen_core.backend.ZigEmitter,
+        parser_skeleton: *pgen_core.backend.ParserSkeleton,
         ds: *pgen_core.lr0.DataStructures,
         cfg_managed: *pgen_core.ast2cfg.CfgManaged,
         tarjan: pgen_core.digraph.TarjanSccResult,
@@ -200,13 +196,13 @@ pub const Driver = struct {
         const goto_handler = if (packing == .@"packed") pgen_core.backend.PackerGotoHandler{} else pgen_core.backend.SwitchGotoHandler{};
         const GotoHandler = @TypeOf(goto_handler);
         var backend = if (algo == .lr0) pgen_core.backend.Lr0Backend(GotoHandler){
-            .emitter = zig_emitter,
+            .skeleton = parser_skeleton,
             .goto_handler = goto_handler,
             .action_packing = packing,
         } else blk: {
             const follow_set = try ds.getFollowSet();
             break :blk pgen_core.backend.SlrBackend(ConflictResolver, GotoHandler){
-                .emitter = zig_emitter,
+                .skeleton = parser_skeleton,
                 .follow_sets = &follow_set,
                 .goto_handler = goto_handler,
                 .conflict_resolver = cr_passed,

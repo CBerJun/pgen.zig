@@ -1,7 +1,7 @@
 //! Shared implementations for converting GOTO tables to code.
 const std = @import("std");
 
-const ZigEmitter = @import("./emit.zig").ZigEmitter;
+const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
 const packer_common = @import("./packer.zig");
 const sym = @import("../sym.zig");
 const GrowingBitset = @import("../growing_bitset.zig").GrowingBitset;
@@ -34,11 +34,11 @@ pub const SwitchGotoHandler = struct {
         const row = &self.goto_table.items[self.goto_table.items.len - 1];
         try row.append(allocator, .{ .nonterminal = nt, .new_state = state });
     }
-    pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, emitter: *ZigEmitter, symbol_spec: *const sym.SymbolSpec) std.Io.Writer.Error!void {
+    pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec) std.Io.Writer.Error!void {
         _ = allocator;
-        try emitter.implementGotoTable();
-        try emitter.writeLine("return switch (state) {");
-        emitter.indent(); // outer switch
+        try skeleton.implementGotoTable();
+        try skeleton.z.writeLine("return switch (state) {");
+        skeleton.z.indent(); // outer switch
         var skipped_prong = false;
         for (self.goto_table.items, 0..) |table_row, state| {
             const goto_entries = table_row.items;
@@ -46,24 +46,24 @@ pub const SwitchGotoHandler = struct {
                 skipped_prong = true;
                 continue; // Unreachable state for GOTO table, no need to generate a branch
             }
-            try emitter.writeIndent();
-            try emitter.out.print("{} => switch (nt) {{", .{state});
+            try skeleton.z.writeIndent();
+            try skeleton.z.out.print("{} => switch (nt) {{", .{state});
             for (goto_entries) |entry| {
-                try emitter.out.print("{} => {}, ", .{ entry.nonterminal, entry.new_state });
+                try skeleton.z.out.print("{} => {}, ", .{ entry.nonterminal, entry.new_state });
             }
             // Zig disallows extraneous else prong
-            if (goto_entries.len < (@as(usize, 1) << @intCast(emitter.ntBits(symbol_spec)))) {
-                try emitter.out.writeAll("else => unreachable");
+            if (goto_entries.len < (@as(usize, 1) << @intCast(skeleton.ntBits(symbol_spec)))) {
+                try skeleton.z.out.writeAll("else => unreachable");
             }
-            try emitter.out.writeAll("},\n");
+            try skeleton.z.out.writeAll("},\n");
         }
         // Zig disallows extraneous else prong
-        if (skipped_prong or self.goto_table.items.len < (@as(usize, 1) << @intCast(emitter.stateBits(self.num_states)))) {
-            try emitter.writeLine("else => unreachable");
+        if (skipped_prong or self.goto_table.items.len < (@as(usize, 1) << @intCast(skeleton.stateBits(self.num_states)))) {
+            try skeleton.z.writeLine("else => unreachable");
         }
-        emitter.dedent(); // end outer switch
-        try emitter.writeLine("};");
-        try emitter.endMethod();
+        skeleton.z.dedent(); // end outer switch
+        try skeleton.z.writeLine("};");
+        try skeleton.endMethod();
     }
 };
 
@@ -156,7 +156,7 @@ pub const PackerGotoHandler = struct {
 
     /// Similar logic to `Packer`, but rejecting has undefined behavior, so
     /// more aggressive optimization can be done.
-    pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, emitter: *ZigEmitter, symbol_spec: *const sym.SymbolSpec) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
+    pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
         const num_nts = symbol_spec.nonterminals.count;
         // Create temporary tables
         const Offset = isize;
@@ -278,43 +278,43 @@ pub const PackerGotoHandler = struct {
             }
         }
         // Now emit code.
-        try emitter.implementGotoTable();
+        try skeleton.implementGotoTable();
         // Similar to `Packed`, the runtime `Offset` type must be able to hold:
         // - A minimum of minimum base (>= -(maximum state))
         // - A maximum of maximum nonnegative base + maximum terminal
         // state count - 1 is maximum state.
         const extreme_offset = @as(usize, @intCast(max_nonnegative_base)) + (self.new_state_count - 1);
         const offset_bits = 1 + std.math.log2_int_ceil(usize, extreme_offset + 1);
-        try emitter.printLine("const Offset = i{};", .{offset_bits});
+        try skeleton.z.printLine("const Offset = i{};", .{offset_bits});
         const packed_len = t_packed.items.len;
         const packed_bits = if (packed_len == 0) 0 else std.math.log2_int_ceil(usize, packed_len);
-        try emitter.printLine("const PackedIndex = u{};", .{packed_bits});
-        try emitter.writeIndent();
-        try emitter.out.writeAll("const base = [_]Offset{");
+        try skeleton.z.printLine("const PackedIndex = u{};", .{packed_bits});
+        try skeleton.z.writeIndent();
+        try skeleton.z.out.writeAll("const base = [_]Offset{");
         for (0..num_nts) |i| {
             if (t_no_base.isSet(i)) {
-                try emitter.out.writeAll("undefined,");
+                try skeleton.z.out.writeAll("undefined,");
             } else {
-                try emitter.out.print("{},", .{t_base[i]});
+                try skeleton.z.out.print("{},", .{t_base[i]});
             }
         }
-        try emitter.out.writeAll("};\n");
-        try emitter.writeIndent();
-        try emitter.out.writeAll("const @\"packed\" = [_]StateSize{");
+        try skeleton.z.out.writeAll("};\n");
+        try skeleton.z.writeIndent();
+        try skeleton.z.out.writeAll("const @\"packed\" = [_]StateSize{");
         for (0..packed_len) |i| {
             if (t_packed_filled.isSet(i)) {
-                try emitter.out.print("{}", .{t_packed.items[i]});
+                try skeleton.z.out.print("{}", .{t_packed.items[i]});
             } else {
-                try emitter.out.writeAll("undefined");
+                try skeleton.z.out.writeAll("undefined");
             }
-            try emitter.out.writeByte(',');
+            try skeleton.z.out.writeByte(',');
         }
-        try emitter.out.writeAll("};\n");
-        try emitter.writeLines(
+        try skeleton.z.out.writeAll("};\n");
+        try skeleton.z.writeLines(
             // No error checking / rejection makes it so much simpler!
             \\const I: PackedIndex = @intCast(base[nt] + state);
             \\return @"packed"[I];
         );
-        try emitter.endMethod(); // end gotoTable
+        try skeleton.endMethod(); // end gotoTable
     }
 };

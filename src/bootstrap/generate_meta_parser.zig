@@ -30,8 +30,8 @@ pub fn main(init: std.process.Init) !void {
     var out_writer = file.writer(init.io, &out_buffer);
     const writer = &out_writer.interface;
 
-    var zig_emitter: pgen_core.backend.ZigEmitter = .{
-        .out = writer,
+    var zig_emitter: pgen_core.backend.ZigGenerator = .init(writer, 4);
+    var parser_skeleton: pgen_core.backend.ParserSkeleton = .init(&zig_emitter, .{
         .token_extra = &.{
             "payload: union {",
             "    word: []const u8,",
@@ -61,13 +61,13 @@ pub fn main(init: std.process.Init) !void {
         // pgen will not work if anything exceeds u32 range since we
         // extensively use u32 type in source code (e.g. terminal count).
         .node_count_bits = 32,
-    };
+    });
     var backend: pgen_core.backend.SlrBackend(
         // Meta parser currently does not need conflict resolution
         void,
         pgen_core.backend.PackerGotoHandler,
     ) = .{
-        .emitter = &zig_emitter,
+        .skeleton = &parser_skeleton,
         .follow_sets = &follow_set,
         .conflict_resolver = {},
         .goto_handler = .{},

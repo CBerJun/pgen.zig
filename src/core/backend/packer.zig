@@ -1,7 +1,7 @@
 //! Common ACTION/GOTO table packer logic
 const std = @import("std");
 
-const ZigEmitter = @import("./emit.zig").ZigEmitter;
+const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
 const cfg = @import("../cfg.zig");
 const sym = @import("../sym.zig");
 const GrowingBitset = @import("../growing_bitset.zig").GrowingBitset;
@@ -254,15 +254,15 @@ pub fn Packer(comptime Backend: type) type {
             accept,
             reject,
 
-            fn emit(self: @This(), emitter: *ZigEmitter) std.Io.Writer.Error!void {
+            fn emit(self: @This(), writer: *std.Io.Writer) std.Io.Writer.Error!void {
                 switch (self) {
                     .accept => {
                         @branchHint(.unlikely);
-                        try emitter.out.writeAll(".accept");
+                        try writer.writeAll(".accept");
                     },
-                    .reduce => |prod_id| try emitter.out.print(".{{.reduce={}}}", .{prod_id}),
-                    .shift => |new_state| try emitter.out.print(".{{.shift={}}}", .{new_state}),
-                    .reject => try emitter.out.writeAll(".reject"),
+                    .reduce => |prod_id| try writer.print(".{{.reduce={}}}", .{prod_id}),
+                    .shift => |new_state| try writer.print(".{{.shift={}}}", .{new_state}),
+                    .reject => try writer.writeAll(".reject"),
                 }
             }
 
@@ -490,10 +490,10 @@ pub fn Packer(comptime Backend: type) type {
             }
         }
 
-        pub fn emit(self: *@This(), emitter: *ZigEmitter) std.Io.Writer.Error!void {
+        pub fn emit(self: *@This(), skeleton: *ParserSkeleton) std.Io.Writer.Error!void {
             // Table calculated; proceed to table emission.
-            try emitter.writeLine("const Packed = struct {");
-            emitter.indent(); // struct Packed
+            try skeleton.z.writeLine("const Packed = struct {");
+            skeleton.z.indent(); // struct Packed
             // The runtime `Offset` type must be able to hold:
             // - A minimum of minimum base
             // - A maximum of maximum base + maximum terminal
@@ -504,29 +504,29 @@ pub fn Packer(comptime Backend: type) type {
             // iN range is [-2**(i-1), 2**(i-1))
             // Note the two "+1":
             const offset_bits = 1 + std.math.log2_int_ceil(usize, @as(usize, @intCast(extreme_offset)) + 1);
-            try emitter.printLine("const Offset = i{};", .{offset_bits});
+            try skeleton.z.printLine("const Offset = i{};", .{offset_bits});
 
             const action_len = self.t_action.items.len;
             const action_bits = if (action_len == 0) 0 else std.math.log2_int_ceil(usize, action_len);
-            try emitter.printLine("const ActionIndex = u{};", .{action_bits});
+            try skeleton.z.printLine("const ActionIndex = u{};", .{action_bits});
 
-            try emitter.writeIndent();
-            try emitter.out.writeAll("const base = [_]?Offset{");
+            try skeleton.z.writeIndent();
+            try skeleton.z.out.writeAll("const base = [_]?Offset{");
             for (self.t_base) |offset| {
                 if (offset == no_row) {
-                    try emitter.out.writeAll("null,");
+                    try skeleton.z.out.writeAll("null,");
                 } else {
                     // This is the idea, but will not compile since we used ceil, so left
                     // shift can overflow:
                     // std.debug.assert(offset < @shlExact(@as(usize, 1), action_bits));
-                    try emitter.out.print("{},", .{offset});
+                    try skeleton.z.out.print("{},", .{offset});
                 }
             }
-            try emitter.out.writeAll("};\n");
+            try skeleton.z.out.writeAll("};\n");
 
             const production_bits = if (self.productions.count == 0) 0 else std.math.log2_int_ceil(u32, self.productions.count);
-            try emitter.printLine("const ProductionSize = u{};", .{production_bits});
-            try emitter.writeLines(
+            try skeleton.z.printLine("const ProductionSize = u{};", .{production_bits});
+            try skeleton.z.writeLines(
                 \\const CompactAction = union(enum) {
                 \\    shift: StateSize,
                 \\    reduce: ProductionSize,
@@ -554,17 +554,17 @@ pub fn Packer(comptime Backend: type) type {
             );
 
             // To avoid collision with action() method:
-            try emitter.writeIndent();
-            try emitter.out.writeAll("const action_ = [_]CompactAction{");
+            try skeleton.z.writeIndent();
+            try skeleton.z.out.writeAll("const action_ = [_]CompactAction{");
             for (self.t_action.items) |entry| {
                 if (entry.isEmpty()) {
-                    try emitter.out.writeAll("undefined");
+                    try skeleton.z.out.writeAll("undefined");
                 } else {
-                    try entry.action.emit(emitter);
+                    try entry.action.emit(skeleton.z.out);
                 }
-                try emitter.out.writeByte(',');
+                try skeleton.z.out.writeByte(',');
             }
-            try emitter.out.writeAll("};\n");
+            try skeleton.z.out.writeAll("};\n");
 
             // Optimization: if all defaults are equal, no table needed
             const identical_defaults = blk: {
@@ -575,46 +575,46 @@ pub fn Packer(comptime Backend: type) type {
                 break :blk true;
             };
             if (!identical_defaults) {
-                try emitter.writeIndent();
-                try emitter.out.writeAll("const default = [_]CompactAction{");
+                try skeleton.z.writeIndent();
+                try skeleton.z.out.writeAll("const default = [_]CompactAction{");
                 for (self.t_default) |action| {
-                    try action.emit(emitter);
-                    try emitter.out.writeByte(',');
+                    try action.emit(skeleton.z.out);
+                    try skeleton.z.out.writeByte(',');
                 }
-                try emitter.out.writeAll("};\n");
+                try skeleton.z.out.writeAll("};\n");
             }
 
-            try emitter.writeIndent();
-            try emitter.out.writeAll("const check = [_]?Token.TagSize{");
+            try skeleton.z.writeIndent();
+            try skeleton.z.out.writeAll("const check = [_]?Token.TagSize{");
             for (self.t_action.items) |entry| {
                 if (entry.isEmpty()) {
-                    try emitter.out.writeAll("null,");
+                    try skeleton.z.out.writeAll("null,");
                 } else {
-                    try emitter.out.print("{},", .{entry.check});
+                    try skeleton.z.out.print("{},", .{entry.check});
                 }
             }
-            try emitter.out.writeAll("};\n");
+            try skeleton.z.out.writeAll("};\n");
 
             // We need additional tables for production LHS and RHS count
-            try emitter.writeIndent();
-            try emitter.out.writeAll("const lhs = [_]NtSize{");
+            try skeleton.z.writeIndent();
+            try skeleton.z.out.writeAll("const lhs = [_]NtSize{");
             for (self.productions.lhs[0..self.productions.count]) |lhs| {
-                try emitter.out.print("{},", .{lhs});
+                try skeleton.z.out.print("{},", .{lhs});
             }
-            try emitter.out.writeAll("};\n");
-            try emitter.writeIndent();
-            try emitter.out.writeAll("const rhs_len = [_]RhsLenSize{");
+            try skeleton.z.out.writeAll("};\n");
+            try skeleton.z.writeIndent();
+            try skeleton.z.out.writeAll("const rhs_len = [_]RhsLenSize{");
             for (self.productions.rhs[0..self.productions.count]) |rhs| {
-                try emitter.out.print("{},", .{rhs.len});
+                try skeleton.z.out.print("{},", .{rhs.len});
             }
-            try emitter.out.writeAll("};\n");
-            emitter.dedent(); // end struct Packed
-            try emitter.writeLine("};");
+            try skeleton.z.out.writeAll("};\n");
+            skeleton.z.dedent(); // end struct Packed
+            try skeleton.z.writeLine("};");
 
             // Tables emitted, now comes lookup logic
             // Be very careful with integer overflow.
-            try emitter.implementAction();
-            try emitter.writeLines(
+            try skeleton.implementAction();
+            try skeleton.z.writeLines(
                 // \\std.debug.print("state: {} lookahead: {} ", .{state, lookahead});
                 // \\defer std.debug.print("\n", .{});
                 \\if (Packed.base[state]) |B| {
@@ -631,15 +631,15 @@ pub fn Packer(comptime Backend: type) type {
                 \\}
             );
             if (identical_defaults) {
-                try emitter.writeIndent();
-                try emitter.out.writeAll("return @as(Packed.CompactAction, ");
-                try self.t_default[0].emit(emitter);
-                try emitter.out.writeAll(").toNonCompact();\n");
+                try skeleton.z.writeIndent();
+                try skeleton.z.out.writeAll("return @as(Packed.CompactAction, ");
+                try self.t_default[0].emit(skeleton.z.out);
+                try skeleton.z.out.writeAll(").toNonCompact();\n");
             } else {
-                // try emitter.writeLine("Packed.default[state].debugPrint();");
-                try emitter.writeLine("return Packed.default[state].toNonCompact();");
+                // try skeleton.z.writeLine("Packed.default[state].debugPrint();");
+                try skeleton.z.writeLine("return Packed.default[state].toNonCompact();");
             }
-            try emitter.endMethod();
+            try skeleton.endMethod();
         }
     };
 }
