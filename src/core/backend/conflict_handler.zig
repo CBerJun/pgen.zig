@@ -1,0 +1,86 @@
+const std = @import("std");
+
+const common = @import("./common.zig");
+const lr0_core = @import("../lr0.zig");
+const conflict_resolver = @import("../conflict_resolver.zig");
+const cfg = @import("../cfg.zig");
+
+/// Common logic for backends to resolve/report conflicts. This does not
+/// implement a backend: it is intended to be used by other backends as a wrapper
+/// for the `ConflictResolver` interface. `ConflictResolver` may be void.
+pub fn ConflictHandler(comptime ConflictResolver: type) type {
+    return struct {
+        /// Used to allocate the report
+        allocator: std.mem.Allocator,
+        conflict_resolver: ConflictResolver,
+        // Internal:
+        productions: *const cfg.CfgProductions = undefined,
+        /// A `states` of `null` means `beginTableGen` has not been called.
+        states: ?*const std.ArrayList([]lr0_core.Item) = null,
+        /// If there is a conflict, it will be logged to here.
+        conflict_report: ?common.ReportedConflict(lr0_core.Item) = null,
+        /// How many times `beginState` has been called
+        state_counter: u32 = 0,
+
+        pub fn deinit(self: *@This()) void {
+            if (self.conflict_report) |*cr|
+                cr.free(self.allocator);
+            self.* = undefined;
+        }
+
+        pub fn beginTableGen(self: *@This(), productions: *const cfg.CfgProductions, states: *const std.ArrayList([]lr0_core.Item)) void {
+            self.productions = productions;
+            self.states = states;
+        }
+
+        pub fn beginState(self: *@This()) void {
+            self.state_counter += 1;
+        }
+
+        /// `LrConflict` means conflict resolver can't resolve it.
+        pub const ResolutionError = error{LrConflict} || std.mem.Allocator.Error || (if (ConflictResolver == void) error{} else ConflictResolver.Error);
+
+        /// Attempt to handle a *pending* reduce-reduce conflict *at current state*.
+        pub fn onReduceReduce(self: *@This(), reduce0: u32, reduce1: u32, lookahead: ?u32) ResolutionError!u1 {
+            if (ConflictResolver != void) {
+                if (try self.conflict_resolver.resolveReduceReduce(.{ self.productions.lhs[reduce0], self.productions.lhs[reduce1] })) |which| {
+                    return which;
+                }
+            }
+            // Unresolved conflict
+            try self.report(.{ .reduce = reduce0 }, .{ .reduce = reduce1 }, lookahead);
+            return error.LrConflict;
+        }
+
+        pub fn onShiftReduce(self: *@This(), terminal: u32, new_state: u32, reduce: u32) ResolutionError!conflict_resolver.ShiftReduceDecision {
+            if (ConflictResolver != void) {
+                if (try self.conflict_resolver.resolveShiftReduce(terminal, self.productions.lhs[reduce])) |decision| {
+                    return decision;
+                }
+            }
+            // Unresolved conflict
+            try self.report(.{ .shift = new_state }, .{ .reduce = reduce }, terminal);
+            return error.LrConflict;
+        }
+
+        /// Report and store an *unresolved* conflict *at current state*.
+        pub fn report(self: *@This(), action1: common.Action, action2: common.Action, lookahead: ?u32) std.mem.Allocator.Error!void {
+            std.debug.assert(self.conflict_report == null);
+            const copied_core_set = try self.allocator.dupe(lr0_core.Item, self.states.?.items[self.state_counter - 1]);
+            errdefer self.allocator.free(copied_core_set);
+            self.conflict_report = common.ReportedConflict(lr0_core.Item){
+                .action1 = action1,
+                .action2 = action2,
+                .core_set = copied_core_set,
+                .lookahead = lookahead,
+            };
+        }
+
+        /// Transfer `conflict_report` to caller if possible; use `self.allocator`
+        /// to deinit it.
+        pub fn getOwnedReport(self: *@This()) ?common.ReportedConflict(lr0_core.Item) {
+            defer self.conflict_report = null;
+            return self.conflict_report;
+        }
+    };
+}

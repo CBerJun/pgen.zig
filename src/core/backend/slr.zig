@@ -6,6 +6,7 @@ const common = @import("./common.zig");
 const non_lr0 = @import("./non_lr0.zig");
 const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
 const ActionHandler = @import("./action_handler.zig").ActionHandler;
+const ConflictHandler = @import("./conflict_handler.zig").ConflictHandler;
 const lr0_core = @import("../lr0.zig");
 const sym = @import("../sym.zig");
 const cfg = @import("../cfg.zig");
@@ -20,7 +21,7 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
         action_handler: ActionHandler(ConflictResolver) = undefined,
         goto_handler: GotoHandler,
         conflict_resolver: ConflictResolver,
-        conflict_handler: non_lr0.ConflictHandler(ConflictResolver) = undefined,
+        conflict_handler: ConflictHandler(ConflictResolver) = undefined,
         // Internal fields:
         allocator: std.mem.Allocator = undefined,
         /// Nullable to keep track if `beginTableGen` was ever invoked

@@ -5,10 +5,10 @@ const std = @import("std");
 const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
 const common = @import("./common.zig");
 const Packer = @import("./packer.zig").Packer;
+const ConflictHandler = @import("./conflict_handler.zig").ConflictHandler;
 const lr0 = @import("../lr0.zig");
 const cfg = @import("../cfg.zig");
 const sym = @import("../sym.zig");
-const ConflictHandler = @import("./non_lr0.zig").ConflictHandler; // TODO: move ConflictHandler to somewhere else
 
 /// A row in a LR(0) ACTION table (what to do in a state). No support for
 /// conflict resolution (use `ActionRow` instead).
