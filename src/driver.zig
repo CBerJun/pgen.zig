@@ -145,7 +145,7 @@ pub const Driver = struct {
         defer ds.deinit();
         const tarjan = try ds.getFirstTarjan();
         const first_reachability = try ds.getFirstReachability();
-        var zig_emitter: pgen_core.backend.ZigGenerator = .init(self.output, self.config.indent_spaces);
+        var zig_emitter: pgen_core.backend.ZigEmitter = .init(self.output, self.config.indent_spaces);
         var parser_skeleton: pgen_core.backend.ParserSkeleton = .init(&zig_emitter, .{
             .token_extra = self.config.token_extra,
             .cst_owns_token = self.config.cst_owns_token,

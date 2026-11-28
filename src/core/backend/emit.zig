@@ -36,7 +36,7 @@ fn stringToZigIdentifier(str: []const u8, out: *std.Io.Writer) std.Io.Writer.Err
 
 /// Struct responsible for emitting the final Zig source code.
 /// This should not include any business logic: it only owns the Zig generation.
-pub const ZigGenerator = struct {
+pub const ZigEmitter = struct {
     out: *std.Io.Writer,
     /// Indentation preference (Zig only allows spaces :)
     indent_spaces: u8,

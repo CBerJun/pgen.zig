@@ -12,7 +12,7 @@ const skeleton = @import("./skeleton.zig");
 pub const PackingTag = common.PackingTag;
 pub const Action = common.Action;
 pub const ReportedConflict = common.ReportedConflict;
-pub const ZigGenerator = emit.ZigGenerator;
+pub const ZigEmitter = emit.ZigEmitter;
 pub const ParserSkeleton = skeleton.ParserSkeleton;
 
 pub const PackerGotoHandler = goto_handler.PackerGotoHandler;

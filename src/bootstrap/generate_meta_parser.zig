@@ -30,7 +30,7 @@ pub fn main(init: std.process.Init) !void {
     var out_writer = file.writer(init.io, &out_buffer);
     const writer = &out_writer.interface;
 
-    var zig_emitter: pgen_core.backend.ZigGenerator = .init(writer, 4);
+    var zig_emitter: pgen_core.backend.ZigEmitter = .init(writer, 4);
     var parser_skeleton: pgen_core.backend.ParserSkeleton = .init(&zig_emitter, .{
         .token_extra = &.{
             "payload: union {",

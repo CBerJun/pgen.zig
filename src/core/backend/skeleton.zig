@@ -14,7 +14,7 @@ const cfg = @import("../cfg.zig");
 /// supplied by this class.
 pub const ParserSkeleton = struct {
     /// Single letter for ease of use.
-    z: *emit.ZigGenerator,
+    z: *emit.ZigEmitter,
     config: Config,
 
     pub const Config = struct {
@@ -31,7 +31,7 @@ pub const ParserSkeleton = struct {
         node_count_bits: u16 = 0,
     };
 
-    pub fn init(zig_emitter: *emit.ZigGenerator, config: Config) @This() {
+    pub fn init(zig_emitter: *emit.ZigEmitter, config: Config) @This() {
         return .{ .z = zig_emitter, .config = config };
     }
 
