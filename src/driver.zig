@@ -4,7 +4,7 @@
 const std = @import("std");
 const pgen_core = @import("pgen_core");
 const psr = @import("pgen_meta_parser");
-const Tokenizer = @import("./tokenizer.zig").Tokenizer;
+const tokenizer_mod = @import("./tokenizer.zig");
 const cst2ast = @import("./cst2ast.zig");
 const explain = @import("./explain.zig");
 
@@ -50,7 +50,7 @@ pub const Driver = struct {
 
     /// You must deinit the returned node.
     fn goCst(self: @This(), aggregator: *pgen_core.diagnostic.Aggregator) Error!psr.CstNode {
-        var tokenizer: Tokenizer = .{
+        var tokenizer: tokenizer_mod.Tokenizer = .{
             .reader = self.input,
             .payload_allocator = self.allocator,
             .scrap_allocator = self.allocator,
@@ -65,16 +65,44 @@ pub const Driver = struct {
             },
             else => |e| e,
         }) |token| {
-            parser.feed(self.allocator, token) catch |err| {
-                const loc = token.loc;
-                token.deinit(self.allocator);
+            parser.feedSafe(self.allocator, token) catch |err| {
+                defer token.deinit(self.allocator);
                 return switch (err) {
                     error.PgenParseError => blk: {
-                        // TODO: more diagnostic after pgen itself supports it
                         try self.stderr.print("parse failed near line {} column {}\n", .{
                             // 0-indexed to 1-indexed
-                            loc.ln + 1, loc.col + 1,
+                            token.loc.ln + 1, token.loc.col + 1,
                         });
+                        const Context = struct {
+                            stderr: *std.Io.Writer,
+                            write_failed: bool = false,
+                            first: bool = true,
+
+                            pub fn callback(ctx: *@This(), tag: psr.Token.Tag) bool {
+                                if (ctx.first) {
+                                    ctx.first = false;
+                                } else {
+                                    ctx.stderr.writeAll(", ") catch {
+                                        ctx.write_failed = true;
+                                        return false;
+                                    };
+                                }
+                                tokenizer_mod.formatTokenTag(tag, ctx.stderr) catch {
+                                    ctx.write_failed = true;
+                                    return false;
+                                };
+                                return true;
+                            }
+                        };
+                        // List all token tags that may follow.
+                        try self.stderr.writeAll("expected ");
+                        var ctx: Context = .{ .stderr = self.stderr };
+                        try parser.listAccepted(self.allocator, &ctx, Context.callback);
+                        if (ctx.write_failed)
+                            return std.Io.Writer.Error.WriteFailed;
+                        try self.stderr.writeAll(", not ");
+                        try tokenizer_mod.formatToken(token, self.stderr);
+                        try self.stderr.writeByte('\n');
                         break :blk error.GrammarError;
                     },
                     else => |e| e,

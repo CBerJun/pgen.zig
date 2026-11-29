@@ -446,23 +446,29 @@ pub const ParserSkeleton = struct {
                 \\    const state = self.state_stack.getLast();
                 \\    const Ctx = struct {
                 \\        user_ctx: @TypeOf(context),
-                \\        user_cb: *const fn (@TypeOf(context), u32) bool,
+                \\        user_cb: *const fn (@TypeOf(context), Token.Tag) bool,
                 \\        parser: *const Parser,
                 \\        allocator: std.mem.Allocator,
                 \\        oom: bool = false,
                 \\
-                \\        pub fn cb(self: *@This(), terminal: u32) bool {
+                \\        pub fn callback_(ctx: *@This(), terminal: u32) bool {
                 \\            const tag: Token.Tag = @enumFromInt(terminal);
-                \\            if (self.parser.accepts(self.allocator, tag) catch {
-                \\                self.oom = true;
+                \\            if (ctx.parser.accepts(ctx.allocator, tag) catch {
+                \\                ctx.oom = true;
                 // Abort on OOM
                 \\                return false;
-                \\            })
-                \\            return self.user_cb(self.user_ctx, tag);
+                \\            }) {
+                \\                return ctx.user_cb(ctx.user_ctx, tag);
+                \\            } else {
+                \\                return true;
+                \\            }
                 \\        }
                 \\    };
                 \\    var ctx: Ctx = .{.user_ctx = context, .user_cb = callback, .parser = &self, .allocator = allocator};
-                \\    listNonRejectTerminals(state, ctx, Ctx.cb);
+                \\    listNonRejectTerminals(state, &ctx, Ctx.callback_);
+                \\    if (ctx.oom) {
+                \\        return std.mem.Allocator.Error.OutOfMemory;
+                \\    }
                 \\}
                 \\
             );

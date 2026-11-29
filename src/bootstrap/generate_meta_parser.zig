@@ -66,6 +66,8 @@ pub fn main(init: std.process.Init) !void {
         // pgen will not work if anything exceeds u32 range since we
         // extensively use u32 type in source code (e.g. terminal count).
         .node_count_bits = 32,
+        // We need `Parser.listAccepted` for fancy parse error diagnostic.
+        .list_accepted = true,
     });
     var backend: pgen_core.backend.SlrBackend(
         // Meta parser currently does not need conflict resolution

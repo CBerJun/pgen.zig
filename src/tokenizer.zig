@@ -222,3 +222,23 @@ pub fn formatWordOrString(token: psr.Token, writer: *std.Io.Writer) std.Io.Write
         else => unreachable,
     };
 }
+
+/// Display any pgen.zig's meta token tag.
+pub fn formatTokenTag(tag: psr.Token.Tag, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    return writer.writeAll(switch (tag) {
+        .WORD => "word",
+        .STRING => "string",
+        .@"$" => "end of file",
+        // TODO
+        else => @tagName(tag),
+    });
+}
+
+/// Display any pgen.zig's meta token.
+pub fn formatToken(token: psr.Token, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    return switch (token.tag) {
+        .WORD, .STRING => formatWordOrString(token, writer),
+        // For tokens without payload, only `tag` matters
+        else => |tag| formatTokenTag(tag, writer),
+    };
+}
