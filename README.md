@@ -319,6 +319,9 @@ pub const Parser = struct {
     /// there exists at least one continuation of the token stream that is
     /// valid by your grammar. No parser state mutation even on failure.
     pub fn accepts(self: @This(), allocator: std.mem.Allocator, tag: Token.Tag) std.mem.Allocator.Error!bool
+    /// `feed` that rolls back on failure. Just a call to `accepts` followed by
+    /// `feed` (there's likely no better method).
+    pub fn feedSafe(self: *@This(), allocator: std.mem.Allocator, token: Token) (Error || std.mem.Allocator.Error)!void
     /// This needs to be enabled with `-list-accepted`. `callback` will be called
     /// with all terminals that can appear at this moment. This can be expensive
     /// to compute as it potentially tries all terminals. If `callback` returns

@@ -420,6 +420,18 @@ pub const ParserSkeleton = struct {
             \\    }
             \\}
             \\
+            \\/// Same memory management implication as `feed` on success.
+            \\pub fn feedSafe(self: *@This(), allocator: std.mem.Allocator, token: Token) (Error || std.mem.Allocator.Error)!void {
+            // Even though this relies on `accepts`, its correctness is not affected
+            // even if there is unproductive nt in grammar, since it does not assume
+            // `accepts` returning true as "there will be a valid continuation of
+            // tokens that form a valid sentence in the language".
+            \\    if (try self.accepts(allocator, token.tag)) {
+            \\        return self.feed(allocator, token);
+            \\    }
+            \\    return error.PgenParseError;
+            \\}
+            \\
             \\fn goto(self: *@This(), allocator: std.mem.Allocator, nt: NtSize) std.mem.Allocator.Error!void {
             \\    const state = self.state_stack.getLast();
             \\    try self.state_stack.append(allocator, gotoTable(state, nt));
