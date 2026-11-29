@@ -124,8 +124,8 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
             const symbol_spec = self.symbol_spec.?;
             try self.skeleton.writeProlog(symbol_spec, self.productions);
             try switch (self.action_packing) {
-                .@"packed" => lr0ActionTableToActionMethodPacked(self.skeleton, symbol_spec, self.productions, self.action_table.items, self.allocator),
-                .nested_switch => try lr0ActionTableToActionMethodSwitch(self.skeleton, symbol_spec, self.productions, self.action_table.items),
+                .@"packed" => lr0ActionTableToActionMethodPacked(self.skeleton, symbol_spec, self.action_table.items, self.allocator),
+                .nested_switch => lr0ActionTableToActionMethodSwitch(self.skeleton, symbol_spec, self.action_table.items),
             };
             try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
             const num_states: u32 = @intCast(self.conflict_handler.state_counter);
@@ -134,7 +134,7 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
     };
 }
 
-fn lr0ActionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, actions: []Lr0ActionRow) std.Io.Writer.Error!void {
+fn lr0ActionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, actions: []Lr0ActionRow) std.Io.Writer.Error!void {
     try skeleton.implementAction();
     try skeleton.z.writeLine("return switch (state) {");
     skeleton.z.indent(); // outer switch
@@ -146,7 +146,7 @@ fn lr0ActionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *c
         try skeleton.z.out.print("{} => ", .{state});
         switch (action_row) {
             .reject => try skeleton.z.out.writeAll(".reject"),
-            .reduce => |prod_id| try skeleton.writeReduceAction(productions, prod_id),
+            .reduce => |prod_id| try skeleton.writeReduceAction(prod_id),
             .shift => |shifts| {
                 try skeleton.z.out.writeAll("switch (lookahead) {");
                 for (shifts.items) |entry| {
@@ -177,12 +177,12 @@ fn lr0ActionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *c
     try skeleton.endMethod();
 }
 
-fn lr0ActionTableToActionMethodPacked(skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, actions: []Lr0ActionRow, scrap_allocator: std.mem.Allocator) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
+fn lr0ActionTableToActionMethodPacked(skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, actions: []Lr0ActionRow, scrap_allocator: std.mem.Allocator) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
     var backend: Lr0ActionTablePackerBackend = .{
         .actions = actions,
         .eoi = symbol_spec.terminals.eoi,
     };
-    var packer = try Packer(Lr0ActionTablePackerBackend).init(symbol_spec, productions, &backend, scrap_allocator);
+    var packer = try Packer(Lr0ActionTablePackerBackend).init(symbol_spec, &backend, scrap_allocator);
     defer packer.deinit();
     try packer.makePack();
     try packer.emit(skeleton);

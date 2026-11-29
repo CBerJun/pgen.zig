@@ -284,7 +284,9 @@ pub const ParserSkeleton = struct {
             \\    try self.node_count_stack.append(allocator, 1);
             \\}
             \\
-            \\fn reduce(self: *@This(), allocator: std.mem.Allocator, rhs_len: RhsLenSize, lhs: NtSize) std.mem.Allocator.Error!void {
+            \\fn reduce(self: *@This(), allocator: std.mem.Allocator, prod_id: ProductionSize) std.mem.Allocator.Error!void {
+            \\    const lhs = lhs_table[prod_id];
+            \\    const rhs_len = rhs_len_table[prod_id];
             \\    const form_node = isNodeForming(lhs);
             \\    const hi = self.node_count_stack.items.len;
             \\    const lo = hi - rhs_len;
@@ -310,15 +312,14 @@ pub const ParserSkeleton = struct {
             \\
             \\const Action = union(enum) {
             \\    shift: StateSize,
-            \\    reduce: struct {
-            \\        rhs_len: RhsLenSize,
-            \\        lhs: NtSize,
-            \\    },
+            \\    reduce: ProductionSize,
             \\    accept,
             \\    reject,
             \\};
             \\
         );
+        const production_bits = if (productions.count == 0) 0 else std.math.log2_int_ceil(u32, productions.count);
+        try self.z.printLine("const ProductionSize = u{};", .{production_bits});
         try self.z.printLine("const NtSize = u{};", .{self.ntBits(symbol_spec)});
         {
             var max_len: u32 = 0;
@@ -330,6 +331,20 @@ pub const ParserSkeleton = struct {
             try self.z.printLine("const RhsLenSize = u{};", .{rhs_len_size});
         }
         try self.z.writeNewline();
+
+        // Tables for production ID to LHS and RHS count
+        try self.z.writeIndent();
+        try self.z.out.writeAll("const lhs_table = [_]NtSize{");
+        for (productions.lhs[0..productions.count]) |lhs| {
+            try self.z.out.print("{},", .{lhs});
+        }
+        try self.z.out.writeAll("};\n");
+        try self.z.writeIndent();
+        try self.z.out.writeAll("const rhs_len_table = [_]RhsLenSize{");
+        for (productions.rhs[0..productions.count]) |rhs| {
+            try self.z.out.print("{},", .{rhs.len});
+        }
+        try self.z.out.writeAll("};\n\n");
 
         try self.z.writeLine("/// Feed a token to the parser.");
         if (self.config.cst_owns_token) {
@@ -346,7 +361,7 @@ pub const ParserSkeleton = struct {
             \\        const state = self.state_stack.getLast();
             \\        switch (action(state, T)) {
             \\            .shift => |new_state| return self.shift(allocator, token, new_state),
-            \\            .reduce => |r| try self.reduce(allocator, r.rhs_len, r.lhs),
+            \\            .reduce => |prod_id| try self.reduce(allocator, prod_id),
             \\            .reject => return error.PgenParseError,
             \\            .accept => return,
             \\        }
@@ -382,11 +397,8 @@ pub const ParserSkeleton = struct {
         return std.math.log2_int_ceil(u32, num_states);
     }
 
-    pub fn writeReduceAction(self: @This(), productions: *const cfg.CfgProductions, prod_id: u32) std.Io.Writer.Error!void {
-        try self.z.out.print(".{{.reduce = .{{.rhs_len = {}, .lhs = {}}}}}", .{
-            productions.rhs[prod_id].len,
-            productions.lhs[prod_id],
-        });
+    pub fn writeReduceAction(self: @This(), prod_id: u32) std.Io.Writer.Error!void {
+        try self.z.out.print(".{{.reduce = {}}}", .{prod_id});
     }
 
     pub fn writeShiftAction(self: @This(), new_state: u32) std.Io.Writer.Error!void {

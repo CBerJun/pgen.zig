@@ -87,8 +87,8 @@ pub fn Lr0Backend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             try switch (self.action_packing) {
                 // We use `non_lr0` stuff despite this being lr0, since `non_lr0`
                 // is for everything beyond pure LR(0) without conflict resolution.
-                .@"packed" => actionTableToActionMethodPacked(self.skeleton, symbol_spec, self.productions, self.action_handler.action_table.items, self.allocator),
-                .nested_switch => actionTableToActionMethodSwitch(self.skeleton, symbol_spec, self.productions, self.action_handler.action_table.items),
+                .@"packed" => actionTableToActionMethodPacked(self.skeleton, symbol_spec, self.action_handler.action_table.items, self.allocator),
+                .nested_switch => actionTableToActionMethodSwitch(self.skeleton, symbol_spec, self.action_handler.action_table.items),
             };
             try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
             const num_states: u32 = @intCast(self.conflict_handler.state_counter);
@@ -178,15 +178,15 @@ fn ActionHandler(comptime ConflictResolver: type) type {
     };
 }
 
-fn writeRowDefault(skeleton: *ParserSkeleton, productions: *const cfg.CfgProductions, opt_reduce: u32) std.Io.Writer.Error!void {
+fn writeRowDefault(skeleton: *ParserSkeleton, opt_reduce: u32) std.Io.Writer.Error!void {
     if (opt_reduce == ActionRow.reject) {
         try skeleton.z.out.writeAll(".reject");
     } else {
-        try skeleton.writeReduceAction(productions, opt_reduce);
+        try skeleton.writeReduceAction(opt_reduce);
     }
 }
 
-fn actionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, actions: []ActionRow) std.Io.Writer.Error!void {
+fn actionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, actions: []ActionRow) std.Io.Writer.Error!void {
     try skeleton.implementAction();
     try skeleton.z.writeLine("return switch (state) {");
     skeleton.z.indent(); // outer switch
@@ -198,7 +198,7 @@ fn actionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *cons
         try skeleton.z.out.print("{} => ", .{state});
         // We may not need an inner switch
         if (action_row.shifts.items.len == 0) {
-            try writeRowDefault(skeleton, productions, action_row.opt_reduce);
+            try writeRowDefault(skeleton, action_row.opt_reduce);
         } else {
             try skeleton.z.out.writeAll("switch (lookahead) {");
             for (action_row.shifts.items) |entry| {
@@ -214,7 +214,7 @@ fn actionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *cons
             // Zig disallows extraneous else prong
             if (action_row.shifts.items.len < (@as(usize, 1) << @intCast(tag_bits))) {
                 try skeleton.z.out.writeAll("else => ");
-                try writeRowDefault(skeleton, productions, action_row.opt_reduce);
+                try writeRowDefault(skeleton, action_row.opt_reduce);
             }
             try skeleton.z.out.writeByte('}');
         }
@@ -229,12 +229,12 @@ fn actionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *cons
     try skeleton.endMethod();
 }
 
-fn actionTableToActionMethodPacked(skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, actions: []ActionRow, scrap_allocator: std.mem.Allocator) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
+fn actionTableToActionMethodPacked(skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, actions: []ActionRow, scrap_allocator: std.mem.Allocator) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
     var backend: ActionPackerBackend = .{
         .actions = actions,
         .eoi = symbol_spec.terminals.eoi,
     };
-    var packer = try Packer(ActionPackerBackend).init(symbol_spec, productions, &backend, scrap_allocator);
+    var packer = try Packer(ActionPackerBackend).init(symbol_spec, &backend, scrap_allocator);
     defer packer.deinit();
     try packer.makePack();
     try packer.emit(skeleton);

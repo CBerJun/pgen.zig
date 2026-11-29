@@ -83,7 +83,7 @@ pub const ActionRow = struct {
 
 /// Convert action table (`std.ArrayList(ActionRow)`) into `Parser.action`
 /// method in generated parser, using nested `switch` (naive).
-pub fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, action_table: std.ArrayList(ActionRow), skeleton: *ParserSkeleton) std.Io.Writer.Error!void {
+pub fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, action_table: std.ArrayList(ActionRow), skeleton: *ParserSkeleton) std.Io.Writer.Error!void {
     const num_states: u32 = @intCast(action_table.items.len);
     const state_bits = skeleton.stateBits(num_states);
     const tag_bits = skeleton.tagBackingIntBits(symbol_spec);
@@ -115,7 +115,7 @@ pub fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, produ
                 try skeleton.z.out.print("{},", .{terminal});
             }
             try skeleton.z.out.writeAll(" => ");
-            try skeleton.writeReduceAction(productions, reduce_group.production);
+            try skeleton.writeReduceAction(reduce_group.production);
             try skeleton.z.out.writeAll(", ");
             terminals_written += @intCast(reduce_group.lookaheads.len);
         }
@@ -136,10 +136,10 @@ pub fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, produ
 
 /// Similar to `actionTableToActionMethodSwitch` but generate more efficient
 /// parser using constant arrays packed with data.
-pub fn actionTableToActionMethodPacked(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, action_table: std.ArrayList(ActionRow), skeleton: *ParserSkeleton, scrap_allocator: std.mem.Allocator) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
+pub fn actionTableToActionMethodPacked(symbol_spec: *const sym.SymbolSpec, action_table: std.ArrayList(ActionRow), skeleton: *ParserSkeleton, scrap_allocator: std.mem.Allocator) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
     var backend = try ActionTablePackerBackend.init(scrap_allocator, action_table.items, &symbol_spec.terminals);
     defer backend.deinit();
-    var packer = try packer_common.Packer(ActionTablePackerBackend).init(symbol_spec, productions, &backend, scrap_allocator);
+    var packer = try packer_common.Packer(ActionTablePackerBackend).init(symbol_spec, &backend, scrap_allocator);
     defer packer.deinit();
     try packer.makePack();
     try packer.emit(skeleton);

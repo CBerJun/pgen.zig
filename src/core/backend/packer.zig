@@ -155,7 +155,6 @@ pub fn MaterializedRows(comptime MaterializedRow: type) type {
 pub fn Packer(comptime Backend: type) type {
     return struct {
         symbol_spec: *const sym.SymbolSpec,
-        productions: *const cfg.CfgProductions,
         backend: *Backend,
         num_states: u32,
         /// `action` and `check` arrays combined.
@@ -215,7 +214,7 @@ pub fn Packer(comptime Backend: type) type {
             }
         };
 
-        pub fn init(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, backend: *Backend, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+        pub fn init(symbol_spec: *const sym.SymbolSpec, backend: *Backend, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
             const num_states = backend.numStates();
             const t_base = try allocator.alloc(Offset, num_states);
             errdefer allocator.free(t_base);
@@ -225,7 +224,6 @@ pub fn Packer(comptime Backend: type) type {
             errdefer used_base.deinit(allocator);
             return .{
                 .symbol_spec = symbol_spec,
-                .productions = productions,
                 .backend = backend,
                 .num_states = num_states,
                 .t_action = .empty,
@@ -524,38 +522,9 @@ pub fn Packer(comptime Backend: type) type {
             }
             try skeleton.z.out.writeAll("};\n");
 
-            const production_bits = if (self.productions.count == 0) 0 else std.math.log2_int_ceil(u32, self.productions.count);
-            try skeleton.z.printLine("const ProductionSize = u{};", .{production_bits});
-            try skeleton.z.writeLines(
-                \\const CompactAction = union(enum) {
-                \\    shift: StateSize,
-                \\    reduce: ProductionSize,
-                \\    accept,
-                \\    reject,
-                \\
-                \\    fn toNonCompact(self: @This()) Action {
-                \\        return switch (self) {
-                \\            .accept => .accept,
-                \\            .reject => .reject,
-                \\            .shift => |new_state| .{.shift = new_state},
-                \\            .reduce => |p| .{.reduce = .{.rhs_len = rhs_len[p], .lhs = lhs[p]}},
-                \\        };
-                \\    }
-                // \\
-                // \\    fn debugPrint(self: @This()) void {
-                // \\        switch (self) {
-                // \\            .accept => std.debug.print("accept", .{}),
-                // \\            .shift => |s| std.debug.print("shift {}", .{s}),
-                // \\            .reduce => |r| std.debug.print("reduce {}", .{r}),
-                // \\            .reject => std.debug.print("reject", .{}),
-                // \\        }
-                // \\    }
-                \\};
-            );
-
             // To avoid collision with action() method:
             try skeleton.z.writeIndent();
-            try skeleton.z.out.writeAll("const action_ = [_]CompactAction{");
+            try skeleton.z.out.writeAll("const action_ = [_]Action{");
             for (self.t_action.items) |entry| {
                 if (entry.isEmpty()) {
                     try skeleton.z.out.writeAll("undefined");
@@ -576,7 +545,7 @@ pub fn Packer(comptime Backend: type) type {
             };
             if (!identical_defaults) {
                 try skeleton.z.writeIndent();
-                try skeleton.z.out.writeAll("const default = [_]CompactAction{");
+                try skeleton.z.out.writeAll("const default = [_]Action{");
                 for (self.t_default) |action| {
                     try action.emit(skeleton.z.out);
                     try skeleton.z.out.writeByte(',');
@@ -595,19 +564,6 @@ pub fn Packer(comptime Backend: type) type {
             }
             try skeleton.z.out.writeAll("};\n");
 
-            // We need additional tables for production LHS and RHS count
-            try skeleton.z.writeIndent();
-            try skeleton.z.out.writeAll("const lhs = [_]NtSize{");
-            for (self.productions.lhs[0..self.productions.count]) |lhs| {
-                try skeleton.z.out.print("{},", .{lhs});
-            }
-            try skeleton.z.out.writeAll("};\n");
-            try skeleton.z.writeIndent();
-            try skeleton.z.out.writeAll("const rhs_len = [_]RhsLenSize{");
-            for (self.productions.rhs[0..self.productions.count]) |rhs| {
-                try skeleton.z.out.print("{},", .{rhs.len});
-            }
-            try skeleton.z.out.writeAll("};\n");
             skeleton.z.dedent(); // end struct Packed
             try skeleton.z.writeLine("};");
 
@@ -615,16 +571,13 @@ pub fn Packer(comptime Backend: type) type {
             // Be very careful with integer overflow.
             try skeleton.implementAction();
             try skeleton.z.writeLines(
-                // \\std.debug.print("state: {} lookahead: {} ", .{state, lookahead});
-                // \\defer std.debug.print("\n", .{});
                 \\if (Packed.base[state]) |B| {
                 \\    const I_signed = B + lookahead;
                 \\    if (I_signed >= 0 and I_signed < Packed.check.len) {
                 \\        const I: Packed.ActionIndex = @intCast(I_signed);
                 \\        if (Packed.check[I]) |expected_column| {
                 \\            if (expected_column == lookahead) {
-                // \\                Packed.action_[I].debugPrint();
-                \\                return Packed.action_[I].toNonCompact();
+                \\                return Packed.action_[I];
                 \\            }
                 \\        }
                 \\    }
@@ -632,12 +585,11 @@ pub fn Packer(comptime Backend: type) type {
             );
             if (identical_defaults) {
                 try skeleton.z.writeIndent();
-                try skeleton.z.out.writeAll("return @as(Packed.CompactAction, ");
+                try skeleton.z.out.writeAll("return ");
                 try self.t_default[0].emit(skeleton.z.out);
-                try skeleton.z.out.writeAll(").toNonCompact();\n");
+                try skeleton.z.out.writeAll(";\n");
             } else {
-                // try skeleton.z.writeLine("Packed.default[state].debugPrint();");
-                try skeleton.z.writeLine("return Packed.default[state].toNonCompact();");
+                try skeleton.z.writeLine("return Packed.default[state];");
             }
             try skeleton.endMethod();
         }

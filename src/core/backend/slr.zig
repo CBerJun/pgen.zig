@@ -83,8 +83,8 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             try self.skeleton.writeProlog(symbol_spec, self.productions);
             try self.action_handler.done(self.allocator);
             try switch (self.action_packing) {
-                .@"packed" => non_lr0.actionTableToActionMethodPacked(symbol_spec, self.productions, self.action_handler.action_table, self.skeleton, self.allocator),
-                .nested_switch => non_lr0.actionTableToActionMethodSwitch(symbol_spec, self.productions, self.action_handler.action_table, self.skeleton),
+                .@"packed" => non_lr0.actionTableToActionMethodPacked(symbol_spec, self.action_handler.action_table, self.skeleton, self.allocator),
+                .nested_switch => non_lr0.actionTableToActionMethodSwitch(symbol_spec, self.action_handler.action_table, self.skeleton),
             };
             try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
             const num_states: u32 = @intCast(self.conflict_handler.state_counter);
