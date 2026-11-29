@@ -311,6 +311,14 @@ pub const Parser = struct {
     /// See the doc comment in the generated parser. On error, the parser should no
     /// longer be used and deinited.
     pub fn feed(self: *@This(), allocator: std.mem.Allocator, token: Token) (Error || std.mem.Allocator.Error)!void
+
+    // Following are some methods you can use to implement a tokenizer hack or
+    // provide error messages to your users.
+
+    /// Will a token with `tag` be valid at this moment? Return of true means
+    /// there exists at least one continuation of the token stream that is
+    /// valid by your grammar. No parser state mutation even on failure.
+    pub fn accepts(self: @This(), allocator: std.mem.Allocator, tag: Token.Tag) std.mem.Allocator.Error!bool
 };
 ```
 

@@ -294,19 +294,19 @@ pub const ParserSkeleton = struct {
             \\    for (lo..hi) |i| {
             \\        x += self.node_count_stack.items[i];
             \\    }
-            \\    try self.node_count_stack.resize(allocator, lo);
+            \\    self.node_count_stack.items.len = lo;
             \\    try self.node_count_stack.append(allocator, if (form_node) 1 else x);
             \\    if (form_node) {
             \\        const node_lo = self.node_stack.items.len - x;
             \\        const children = try allocator.dupe(CstNode, self.node_stack.items[node_lo..]);
             \\        errdefer allocator.free(children);
-            \\        try self.node_stack.resize(allocator, node_lo);
+            \\        self.node_stack.items.len = node_lo;
             \\        try self.node_stack.append(allocator, .{.internal = .{
             \\            .nonterminal = @enumFromInt(lhs),
             \\            .children = children,
             \\        }});
             \\    }
-            \\    try self.state_stack.resize(allocator, self.state_stack.items.len - rhs_len);
+            \\    self.state_stack.items.len -= rhs_len;
             \\    try self.goto(allocator, lhs);
             \\}
             \\
@@ -364,6 +364,48 @@ pub const ParserSkeleton = struct {
             \\            .reduce => |prod_id| try self.reduce(allocator, prod_id),
             \\            .reject => return error.PgenParseError,
             \\            .accept => return,
+            \\        }
+            \\    }
+            \\}
+            \\
+            // The correctness of `accepts` depends on that the grammar has no
+            // unproductive nonterminal, which is normally ensured by the
+            // optimization pass in ast2cfg. If all nonterminals are productive,
+            // then a terminal being shifted implies it is "valid", since there
+            // must exist a continuation stream of terminals/nts that belongs
+            // to the language; but if some nt is unproductive, that stream
+            // may never be reduced to a stream of tokens. (Example: S: "a" S,
+            // the parser will keep shifting "a")
+            \\/// Will a token with `tag` be valid at this moment?
+            \\pub fn accepts(self: @This(), allocator: std.mem.Allocator, tag: Token.Tag) std.mem.Allocator.Error!bool {
+            // We just need to simulate 0 or more reduces; once it shifts we
+            // return true. For every reduce we pop rhs_len (potentially 0)
+            // elements then push one element.
+            \\    const T = @intFromEnum(tag);
+            \\    var extra_states: std.ArrayList(StateSize) = .empty;
+            \\    defer extra_states.deinit(allocator);
+            // Simulated stack = self.state_stack[0..base] ++ extra_states
+            \\    var base = self.state_stack.items.len;
+            \\    while (true) {
+            \\        const state = if (extra_states.items.len > 0)
+            \\            extra_states.items[extra_states.items.len - 1]
+            \\        else
+            \\            self.state_stack[base - 1];
+            \\        switch (action(state, T)) {
+            \\            .shift, .accept => return true,
+            \\            .reduce => |prod_id| {
+            // Pop `rhs_len` items
+            \\                const rhs_len = rhs_len_table[prod_id];
+            // We could use saturating subtraction here but that's probably
+            // not getting more efficient code gen.
+            \\                if (rhs_len <= extra_states.items.len) {
+            \\                    extra_states.items.len -= rhs_len;
+            \\                } else {
+            \\                    base -= rhs_len - extra_states.items.len;
+            \\                    extra_states.items.len = 0;
+            \\                }
+            \\            },
+            \\            .reject => return false,
             \\        }
             \\    }
             \\}
