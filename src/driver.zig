@@ -66,11 +66,11 @@ pub const Driver = struct {
             else => |e| e,
         }) |token| {
             parser.feed(self.allocator, token) catch |err| {
+                const loc = token.loc;
                 token.deinit(self.allocator);
                 return switch (err) {
                     error.PgenParseError => blk: {
                         // TODO: more diagnostic after pgen itself supports it
-                        const loc = tokenizer.current_loc;
                         try self.stderr.print("parse failed near line {} column {}\n", .{
                             // 0-indexed to 1-indexed
                             loc.ln + 1, loc.col + 1,
