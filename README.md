@@ -228,6 +228,20 @@ pub const Token = struct {
         /// There is always an EOI (end-of-input) token. It must be sent as the
         /// final token.
         @"$",
+
+        pub const Info = union(enum) {
+            literal: Literal,
+            named: [:0]const u8,
+            eoi,
+
+            pub const Literal = struct {
+                content: [:0]const u8,
+                suffix: [:0]const u8,
+            };
+        };
+
+        /// Runtime reflection
+        pub fn tagInfo(self: @This()) Info
     };
 
     /// Assert this token has a certain tag
