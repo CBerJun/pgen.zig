@@ -35,6 +35,7 @@ pub const Driver = struct {
         packing: pgen_core.backend.PackingTag,
         node_count_bits: u16,
         indent_spaces: u8,
+        list_accepted: bool,
     };
 
     pub fn init(allocator: std.mem.Allocator, input: *std.Io.Reader, stderr: *std.Io.Writer, output: *std.Io.Writer, config: Config) @This() {
@@ -150,6 +151,7 @@ pub const Driver = struct {
             .token_extra = self.config.token_extra,
             .cst_owns_token = self.config.cst_owns_token,
             .node_count_bits = self.config.node_count_bits,
+            .list_accepted = self.config.list_accepted,
         });
         const has_cr_runtime = conflict_resolver != null;
         switch (self.config.algorithm) {

@@ -65,13 +65,13 @@ pub fn main(init: std.process.Init) !void {
     var backend: pgen_core.backend.SlrBackend(
         // Meta parser currently does not need conflict resolution
         void,
-        pgen_core.backend.PackerGotoHandler,
+        pgen_core.backend.SwitchGotoHandler,
     ) = .{
         .skeleton = &parser_skeleton,
         .follow_sets = &follow_set,
         .conflict_resolver = {},
         .goto_handler = .{},
-        .action_packing = .@"packed",
+        .action_packing = .nested_switch,
     };
     defer backend.free();
     try pgen_core.lr0.lr0(

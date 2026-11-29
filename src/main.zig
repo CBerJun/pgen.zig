@@ -22,6 +22,7 @@ const ParsedArgs = struct {
     packing: pgen.backend.PackingTag = .@"packed",
     node_count_bits: u16 = 0,
     indent_spaces: u8 = 4,
+    list_accepted: bool = false,
     help: bool = false,
 
     pub fn deinit(self: *@This()) void {
@@ -51,6 +52,7 @@ const CliParser = struct {
         \\    -rr-resolver TAG  Reduce-reduce conflict resolver (graph_scan (default), dp)
         \\    -packing TAG      Table packing strategy (packed (default), nested_switch)
         \\    -node-count-bits BITS     A node can have at most ~2^BITS children (0 (default) means matching target's usize, and an explicit value cannot be wider than that)
+        \\    -list-accepted    Generate `Parser.listAccepted` method
         \\    -indent N         Use N spaces as indent (default 4)
         \\    -h                Print this message and exit
         \\
@@ -186,6 +188,8 @@ const CliParser = struct {
                     self.aggregator.add(.fatal, "expected parameter following -indent", .{});
                     return error.CliParseError;
                 }
+            } else if (std.mem.eql(u8, rest, "list-accepted")) {
+                ans.list_accepted = true;
             } else {
                 self.aggregator.add(.fatal, "unrecognized argument -{s}", .{rest});
                 return error.CliParseError;
@@ -268,6 +272,7 @@ fn mainInner(init: std.process.Init, gpa: std.mem.Allocator, stderr: *std.Io.Wri
         .rr_resolver_tag = cli.rr_resolver_tag,
         .node_count_bits = cli.node_count_bits,
         .indent_spaces = cli.indent_spaces,
+        .list_accepted = cli.list_accepted,
     });
     driver.go() catch |err| return switch (err) {
         error.GrammarError => error.UserError, // Already logged

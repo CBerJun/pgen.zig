@@ -319,6 +319,11 @@ pub const Parser = struct {
     /// there exists at least one continuation of the token stream that is
     /// valid by your grammar. No parser state mutation even on failure.
     pub fn accepts(self: @This(), allocator: std.mem.Allocator, tag: Token.Tag) std.mem.Allocator.Error!bool
+    /// This needs to be enabled with `-list-accepted`. `callback` will be called
+    /// with all terminals that can appear at this moment. This can be expensive
+    /// to compute as it potentially tries all terminals. If `callback` returns
+    /// false traversal will abort. On error the traversal can stop in middle.
+    pub fn listAccepted(self: @This(), allocator: std.mem.Allocator, context: anytype, callback: fn (@TypeOf(context), Token.Tag) bool) std.mem.Allocator.Error!void
 };
 ```
 

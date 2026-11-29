@@ -347,5 +347,6 @@ pub fn actionTableToListNonRejectTerminals(skeleton: *ParserSkeleton, actions: [
         }
         try skeleton.z.out.writeAll("},");
     }
+    try skeleton.z.out.writeAll("};\n");
     try skeleton.listNonRejectTerminalsByLookup(false);
 }
