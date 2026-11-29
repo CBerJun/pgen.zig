@@ -1,7 +1,5 @@
-//! Non-LR(0) common ACTION table stuffs. LR(0) with no conflict resolution has
-//! the special property that if a row reduces it must reduce for the entire row;
-//! others don't have it. Note that LR(0) *with conflict resolution* also uses
-//! stuff here.
+//! Non-LR(0) common ACTION table stuffs. LR(0) has the special property that
+//! if a row reduces it must reduce for the entire row; others don't have it.
 const std = @import("std");
 
 const common = @import("./common.zig");

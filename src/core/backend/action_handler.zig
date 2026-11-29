@@ -160,10 +160,10 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
         productions: *const cfg.CfgProductions,
         /// Borrowed
         conflict_handler: *ConflictHandler(ConflictResolver),
-
-        // --- Internal
         /// ACTION[state][terminal]
         action_table: std.ArrayList(non_lr0.ActionRow),
+
+        // --- Internal
         /// Lazy array of length (number of terminals) for conflict detection
         /// and resolution. It is called lazy because it persists across
         /// states.
@@ -320,7 +320,7 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
             self.* = undefined;
         }
 
-        pub const ActionError = error{LrConflict} || std.mem.Allocator.Error;
+        pub const ActionError = error{LrConflict} || std.mem.Allocator.Error || ConflictResolver.Error;
 
         fn potentialEndOfPreviousRow(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
             if (self.started_first_row) {
@@ -337,7 +337,7 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
         }
         // Remember reduce callbacks get called prior to shift callbacks for
         // any given state.
-        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: u32) (ActionError || ConflictResolver.Error)!void {
+        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: u32) ActionError!void {
             const state: u32 = @intCast(self.action_table.items.len);
             var it = terminals.iterator(.{});
             const group_index: u32 = self.current_row.reduce_len;
@@ -379,7 +379,7 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
                 self.current_row.popReduce();
             }
         }
-        pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: u32) (ActionError || ConflictResolver.Error)!void {
+        pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: u32) ActionError!void {
             const state: u32 = @intCast(self.action_table.items.len);
             // Check for conflict
             // The shift action does not go into the lazy array at all since
@@ -412,7 +412,7 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
             }
         }
         pub fn acceptOnEoi(self: *@This(), allocator: std.mem.Allocator) ActionError!void {
-            // `state` can be anything (shifting on EOI = accept)
+            // `new_state` can be anything (shifting on EOI = accept)
             return self.shift(allocator, self.symbol_spec.terminals.eoi, 0);
         }
         pub fn done(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {

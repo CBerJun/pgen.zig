@@ -5,7 +5,7 @@
 const common = @import("./common.zig");
 const emit = @import("./emit.zig");
 const goto_handler = @import("./goto_handler.zig");
-const lr0 = @import("./lr0.zig");
+const lr0_cr = @import("./lr0_cr.zig");
 const slr = @import("./slr.zig");
 const skeleton = @import("./skeleton.zig");
 
@@ -17,5 +17,5 @@ pub const ParserSkeleton = skeleton.ParserSkeleton;
 
 pub const PackerGotoHandler = goto_handler.PackerGotoHandler;
 pub const SwitchGotoHandler = goto_handler.SwitchGotoHandler;
-pub const Lr0BackendNoConflict = lr0.Lr0BackendNoConflict;
+pub const Lr0Backend = lr0_cr.Lr0Backend;
 pub const SlrBackend = slr.SlrBackend;

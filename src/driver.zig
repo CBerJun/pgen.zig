@@ -158,11 +158,6 @@ pub const Driver = struct {
                 switch (has_cr_runtime) {
                     // Well, the trick again.
                     inline else => |has_cr| {
-                        if (algo == .lr0 and has_cr) {
-                            // This if should be evaluated comptime
-                            try self.stderr.writeAll("LR(0) currently does not support conflict resolution\n");
-                            return error.GrammarError;
-                        }
                         switch (self.config.packing) {
                             inline else => |packing| {
                                 try self.goBackend(algo, has_cr, packing, conflict_resolver, &parser_skeleton, &ds, &cfg_managed, tarjan, first_reachability, sym_diagnostic);
@@ -195,9 +190,10 @@ pub const Driver = struct {
         const ConflictResolver = @TypeOf(cr_passed);
         const goto_handler = if (packing == .@"packed") pgen_core.backend.PackerGotoHandler{} else pgen_core.backend.SwitchGotoHandler{};
         const GotoHandler = @TypeOf(goto_handler);
-        var backend = if (algo == .lr0) pgen_core.backend.Lr0BackendNoConflict(GotoHandler){
+        var backend = if (algo == .lr0) pgen_core.backend.Lr0Backend(ConflictResolver, GotoHandler){
             .skeleton = parser_skeleton,
             .goto_handler = goto_handler,
+            .conflict_resolver = cr_passed,
             .action_packing = packing,
         } else blk: {
             const follow_set = try ds.getFollowSet();
@@ -237,9 +233,6 @@ pub const Driver = struct {
                     cfg_managed.productions,
                     sym_diagnostic,
                     cr,
-                    // Only give conflict resolution hint if not LR(0)
-                    // (LR(0) does not support conflict resolution yet)
-                    algo != .lr0,
                 );
                 break :blk error.GrammarError;
             },

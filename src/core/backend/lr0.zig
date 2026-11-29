@@ -40,6 +40,7 @@ pub const Lr0ActionRow = union(enum) {
 pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
     return struct {
         skeleton: *ParserSkeleton,
+        conflict_resolver: void = {},
         // Internal fields:
         allocator: std.mem.Allocator = undefined,
         /// Nullable to keep track if `beginTableGen` was ever invoked

@@ -1,0 +1,286 @@
+//! Generic LR(0) backend, with or without conflict resolution. This file can
+//! be thought of as a mirror of slr.zig for LR(0).
+const std = @import("std");
+
+const ConflictHandler = @import("./conflict_handler.zig").ConflictHandler;
+const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
+const Packer = @import("./packer.zig").Packer;
+const common = @import("./common.zig");
+const lr0 = @import("./lr0.zig");
+const lr0_core = @import("../lr0.zig");
+const sym = @import("../sym.zig");
+const cfg = @import("../cfg.zig");
+
+/// Generic Zig backend for LR(0) parsers.
+pub fn Lr0Backend(comptime ConflictResolver: type, comptime GotoHandler: type) type {
+    // Specialized optimized row representation when no conflict resolution is
+    // required.
+    if (ConflictResolver == void) {
+        return lr0.Lr0BackendNoConflict(GotoHandler);
+    }
+    return struct {
+        skeleton: *ParserSkeleton,
+        // We won't use the SLR's action handler here because that takes
+        // advantage of bitsets from precomputed FOLLOW sets.
+        action_handler: ActionHandler(ConflictResolver) = undefined,
+        goto_handler: GotoHandler,
+        conflict_resolver: ConflictResolver,
+        conflict_handler: ConflictHandler(ConflictResolver) = undefined,
+        // Internal fields:
+        allocator: std.mem.Allocator = undefined,
+        /// Nullable to keep track if `beginTableGen` was ever invoked
+        symbol_spec: ?*const sym.SymbolSpec = null,
+        productions: *const cfg.CfgProductions = undefined,
+        /// Packing preference for ACTION table
+        action_packing: common.PackingTag,
+
+        pub fn free(self: *@This()) void {
+            if (self.symbol_spec == null) {
+                return;
+            }
+            self.symbol_spec = null;
+            self.action_handler.deinit(self.allocator);
+            self.goto_handler.free(self.allocator);
+            self.conflict_handler.deinit();
+        }
+
+        pub const Error = error{LrConflict} || std.Io.Writer.Error || std.mem.Allocator.Error || (if (ConflictResolver == void) error{} else ConflictResolver.Error);
+
+        pub fn beginTableGen(self: *@This(), symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, states: *const std.ArrayList([]lr0_core.Item), allocator: std.mem.Allocator) Error!void {
+            self.allocator = allocator;
+            self.symbol_spec = symbol_spec;
+            self.productions = productions;
+            self.action_handler = ActionHandler(ConflictResolver).init(
+                symbol_spec,
+                productions,
+                &self.conflict_handler,
+            );
+            if (std.meta.hasMethod(GotoHandler, "begin")) {
+                // Optional GOTO handler initializer
+                try self.goto_handler.begin(allocator, symbol_spec);
+            }
+            self.conflict_handler = .{ .allocator = allocator, .conflict_resolver = self.conflict_resolver };
+            self.conflict_handler.beginTableGen(productions, states);
+        }
+        pub fn beginState(self: *@This()) Error!void {
+            try self.action_handler.newState(self.allocator);
+            try self.goto_handler.newState(self.allocator);
+            self.conflict_handler.beginState();
+        }
+        pub fn goto(self: *@This(), nt: u32, state: u32) Error!void {
+            try self.goto_handler.goto(self.allocator, nt, state);
+        }
+        pub fn acceptOnEoi(self: *@This()) Error!void {
+            try self.action_handler.acceptOnEoi(self.allocator);
+        }
+        pub fn shift(self: *@This(), terminal: u32, state: u32) Error!void {
+            try self.action_handler.shift(self.allocator, terminal, state);
+        }
+        pub fn reduce(self: *@This(), production: u32) Error!void {
+            // In LR(0), if there's reduce you reduce for all lookaheads. We
+            // don't immediately list all terminals to leave optimization
+            // opportunity to the action handler.
+            try self.action_handler.reduce(self.allocator, production);
+        }
+        pub fn endTableGen(self: *@This()) Error!void {
+            const symbol_spec = self.symbol_spec.?;
+            try self.skeleton.writeProlog(symbol_spec, self.productions);
+            try switch (self.action_packing) {
+                // We use `non_lr0` stuff despite this being lr0, since `non_lr0`
+                // is for everything beyond pure LR(0) without conflict resolution.
+                .@"packed" => actionTableToActionMethodPacked(self.skeleton, symbol_spec, self.productions, self.action_handler.action_table.items, self.allocator),
+                .nested_switch => actionTableToActionMethodSwitch(self.skeleton, symbol_spec, self.productions, self.action_handler.action_table.items),
+            };
+            try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
+            const num_states: u32 = @intCast(self.conflict_handler.state_counter);
+            try self.skeleton.writeEpilog(num_states);
+        }
+    };
+}
+
+/// A row in a LR(0) ACTION table, with conflict resolution.
+const ActionRow = struct {
+    /// By default, reduce using this production; reject if `reject`
+    opt_reduce: u32,
+    /// Shift/Accept based on upcoming terminal
+    shifts: std.ArrayList(struct {
+        terminal: u32,
+        /// undefined if `terminal` is EOI (accept instead)
+        new_state: u32,
+    }),
+
+    const reject = std.math.maxInt(u32);
+
+    /// An empty row always rejects
+    const empty: @This() = .{ .opt_reduce = reject, .shifts = .empty };
+
+    fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+        self.shifts.deinit(allocator);
+        self.* = undefined;
+    }
+};
+
+/// ACTION table handler for LR(0) with conflict resolution. We used a special
+/// handler instead of `non_lr0.ActionHandler` because LR(0) property allows
+/// further optimization (special route).
+fn ActionHandler(comptime ConflictResolver: type) type {
+    return struct {
+        symbol_spec: *const sym.SymbolSpec,
+        productions: *const cfg.CfgProductions,
+        /// Borrowed
+        conflict_handler: *ConflictHandler(ConflictResolver),
+        /// ACTION[state][terminal]
+        /// For LR(0) each row contains at most 1 reduce group.
+        action_table: std.ArrayList(ActionRow),
+
+        fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            for (self.action_table.items) |*row| {
+                row.deinit(allocator);
+            }
+            self.action_table.deinit(allocator);
+            self.* = undefined;
+        }
+        fn init(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, conflict_handler: *ConflictHandler(ConflictResolver)) @This() {
+            return .{
+                .symbol_spec = symbol_spec,
+                .productions = productions,
+                .conflict_handler = conflict_handler,
+                .action_table = .empty,
+            };
+        }
+        fn newState(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
+            try self.action_table.append(allocator, .empty);
+        }
+
+        const ActionError = error{LrConflict} || std.mem.Allocator.Error || ConflictResolver.Error;
+
+        fn currentRow(self: @This()) *ActionRow {
+            return &self.action_table.items[self.action_table.items.len - 1];
+        }
+        // Remember reduce callbacks get called prior to shift callbacks for
+        // any given state.
+        fn reduce(self: *@This(), allocator: std.mem.Allocator, production: u32) ActionError!void {
+            _ = allocator;
+            const row = self.currentRow();
+            if (row.opt_reduce != ActionRow.reject and try self.conflict_handler.onReduceReduce(production, row.opt_reduce, null) == 1) {
+                return; // The original reduce wins
+            }
+            row.opt_reduce = production;
+        }
+        fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: u32) ActionError!void {
+            const row = self.currentRow();
+            if (row.opt_reduce != ActionRow.reject and try self.conflict_handler.onShiftReduce(terminal, new_state, row.opt_reduce) == .reduce) {
+                return; // The original reduce wins
+            }
+            try row.shifts.append(allocator, .{ .new_state = new_state, .terminal = terminal });
+        }
+        fn acceptOnEoi(self: *@This(), allocator: std.mem.Allocator) ActionError!void {
+            // `new_state` can be anything (shifting on EOI = accept)
+            return self.shift(allocator, self.symbol_spec.terminals.eoi, 0);
+        }
+    };
+}
+
+fn writeRowDefault(skeleton: *ParserSkeleton, productions: *const cfg.CfgProductions, opt_reduce: u32) std.Io.Writer.Error!void {
+    if (opt_reduce == ActionRow.reject) {
+        try skeleton.z.out.writeAll(".reject");
+    } else {
+        try skeleton.writeReduceAction(productions, opt_reduce);
+    }
+}
+
+fn actionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, actions: []ActionRow) std.Io.Writer.Error!void {
+    try skeleton.implementAction();
+    try skeleton.z.writeLine("return switch (state) {");
+    skeleton.z.indent(); // outer switch
+    const num_states: u32 = @intCast(actions.len);
+    const state_bits = skeleton.stateBits(num_states);
+    const tag_bits = skeleton.tagBackingIntBits(symbol_spec);
+    for (actions, 0..) |action_row, state| {
+        try skeleton.z.writeIndent();
+        try skeleton.z.out.print("{} => ", .{state});
+        // We may not need an inner switch
+        if (action_row.shifts.items.len == 0) {
+            try writeRowDefault(skeleton, productions, action_row.opt_reduce);
+        } else {
+            try skeleton.z.out.writeAll("switch (lookahead) {");
+            for (action_row.shifts.items) |entry| {
+                try skeleton.z.out.print("{} => ", .{entry.terminal});
+                if (entry.terminal == symbol_spec.terminals.eoi) { // Accept
+                    @branchHint(.unlikely);
+                    try skeleton.z.out.writeAll(".accept");
+                } else {
+                    try skeleton.writeShiftAction(entry.new_state);
+                }
+                try skeleton.z.out.writeAll(", ");
+            }
+            // Zig disallows extraneous else prong
+            if (action_row.shifts.items.len < (@as(usize, 1) << @intCast(tag_bits))) {
+                try skeleton.z.out.writeAll("else => ");
+                try writeRowDefault(skeleton, productions, action_row.opt_reduce);
+            }
+            try skeleton.z.out.writeByte('}');
+        }
+        try skeleton.z.out.writeAll(",\n");
+    }
+    // Zig disallows extraneous else prong
+    if (num_states < (@as(usize, 1) << @intCast(state_bits))) {
+        try skeleton.z.writeLine("else => unreachable");
+    }
+    skeleton.z.dedent(); // end outer switch
+    try skeleton.z.writeLine("};");
+    try skeleton.endMethod();
+}
+
+fn actionTableToActionMethodPacked(skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, actions: []ActionRow, scrap_allocator: std.mem.Allocator) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
+    var backend: ActionPackerBackend = .{
+        .actions = actions,
+        .eoi = symbol_spec.terminals.eoi,
+    };
+    var packer = try Packer(ActionPackerBackend).init(symbol_spec, productions, &backend, scrap_allocator);
+    defer packer.deinit();
+    try packer.makePack();
+    try packer.emit(skeleton);
+}
+
+const ActionPackerBackend = struct {
+    /// BORROWED action table
+    actions: []ActionRow,
+    /// EOI terminal ID
+    eoi: u32,
+
+    pub const ExceptionIterator = struct {
+        row: *const ActionRow,
+        /// `eoi` from the owner
+        eoi: u32,
+        /// Next index to return in `.shifts`
+        i: u32 = 0,
+
+        pub fn next(self: *@This()) ?Packer(ActionPackerBackend).ActionEntry {
+            if (self.i == self.row.shifts.items.len) {
+                return null;
+            }
+            const s = self.row.shifts.items[self.i];
+            self.i += 1;
+            return .{
+                .check = s.terminal,
+                .action = if (s.terminal == self.eoi) .accept else .{ .shift = s.new_state },
+            };
+        }
+    };
+
+    pub fn numStates(self: @This()) u32 {
+        return @intCast(self.actions.len);
+    }
+
+    pub const QueryError = error{};
+
+    pub fn rowDefault(self: *@This(), state: u32) QueryError!Packer(@This()).CompactAction {
+        const r = self.actions[state].opt_reduce;
+        return if (r == ActionRow.reject) .reject else .{ .reduce = r };
+    }
+
+    pub fn rowExceptions(self: *@This(), state: u32) QueryError!ExceptionIterator {
+        return .{ .row = &self.actions[state], .eoi = self.eoi };
+    }
+};
