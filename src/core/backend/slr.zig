@@ -49,7 +49,6 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             self.action_handler = try ActionHandler(ConflictResolver).init(
                 self.allocator,
                 symbol_spec,
-                productions,
                 &self.conflict_handler,
             );
             if (std.meta.hasMethod(GotoHandler, "begin")) {

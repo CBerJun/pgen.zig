@@ -52,7 +52,6 @@ pub fn Lr0Backend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             self.productions = productions;
             self.action_handler = ActionHandler(ConflictResolver).init(
                 symbol_spec,
-                productions,
                 &self.conflict_handler,
             );
             if (std.meta.hasMethod(GotoHandler, "begin")) {
@@ -126,7 +125,6 @@ const ActionRow = struct {
 fn ActionHandler(comptime ConflictResolver: type) type {
     return struct {
         symbol_spec: *const sym.SymbolSpec,
-        productions: *const cfg.CfgProductions,
         /// Borrowed
         conflict_handler: *ConflictHandler(ConflictResolver),
         /// ACTION[state][terminal]
@@ -140,10 +138,9 @@ fn ActionHandler(comptime ConflictResolver: type) type {
             self.action_table.deinit(allocator);
             self.* = undefined;
         }
-        fn init(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, conflict_handler: *ConflictHandler(ConflictResolver)) @This() {
+        fn init(symbol_spec: *const sym.SymbolSpec, conflict_handler: *ConflictHandler(ConflictResolver)) @This() {
             return .{
                 .symbol_spec = symbol_spec,
-                .productions = productions,
                 .conflict_handler = conflict_handler,
                 .action_table = .empty,
             };

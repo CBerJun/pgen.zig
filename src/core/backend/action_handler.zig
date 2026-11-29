@@ -5,12 +5,10 @@ const ConflictHandler = @import("./conflict_handler.zig").ConflictHandler;
 const common = @import("./common.zig");
 const non_lr0 = @import("./non_lr0.zig");
 const sym = @import("../sym.zig");
-const cfg = @import("../cfg.zig");
 
 /// Specialized `ActionHandler(void)`.
 const ActionHandlerNoConflict = struct {
     symbol_spec: *const sym.SymbolSpec,
-    productions: *const cfg.CfgProductions,
     /// Borrowed
     conflict_handler: *ConflictHandler(void),
 
@@ -62,12 +60,11 @@ const ActionHandlerNoConflict = struct {
         }
     };
 
-    pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, conflict_handler: *ConflictHandler(void)) std.mem.Allocator.Error!@This() {
+    pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *ConflictHandler(void)) std.mem.Allocator.Error!@This() {
         const building_row = try BuildingActionRow.init(allocator, symbol_spec.terminals.count);
         errdefer building_row.deinit(allocator);
         return .{
             .symbol_spec = symbol_spec,
-            .productions = productions,
             .conflict_handler = conflict_handler,
             .action_table = .empty,
             .current_row = building_row,
@@ -157,7 +154,6 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
     }
     return struct {
         symbol_spec: *const sym.SymbolSpec,
-        productions: *const cfg.CfgProductions,
         /// Borrowed
         conflict_handler: *ConflictHandler(ConflictResolver),
         /// ACTION[state][terminal]
@@ -292,14 +288,13 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
             }
         };
 
-        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, conflict_handler: *ConflictHandler(ConflictResolver)) std.mem.Allocator.Error!@This() {
+        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *ConflictHandler(ConflictResolver)) std.mem.Allocator.Error!@This() {
             const lazy = try allocator.alloc(LazyEntry, symbol_spec.terminals.count);
             errdefer allocator.free(lazy);
             const has_lazy = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
             errdefer has_lazy.deinit(allocator);
             return .{
                 .symbol_spec = symbol_spec,
-                .productions = productions,
                 .conflict_handler = conflict_handler,
                 .action_table = .empty,
                 .lazy = lazy,
