@@ -29,6 +29,8 @@ pub const ParserSkeleton = struct {
         /// Should not be wider than target machine's usize. If 0, then usize is
         /// used.
         node_count_bits: u16 = 0,
+        /// Generate `Parser.listAccepted` method or not
+        list_accepted: bool = false,
     };
 
     pub fn init(zig_emitter: *emit.ZigEmitter, config: Config) @This() {
@@ -424,6 +426,35 @@ pub const ParserSkeleton = struct {
             \\}
             \\
         );
+        if (self.config.list_accepted) {
+            try self.z.writeLines(
+                // The correctness of this also depends on that the grammar has no
+                // unproductive nonterminal. (See `accepts`)
+                \\pub fn listAccepted(self: @This(), allocator: std.mem.Allocator, context: anytype, callback: *const fn (@TypeOf(context), Token.Tag) bool) std.mem.Allocator.Error!void {
+                \\    const state = self.state_stack.getLast();
+                \\    const Ctx = struct {
+                \\        user_ctx: @TypeOf(context),
+                \\        user_cb: *const fn (@TypeOf(context), u32) bool,
+                \\        parser: *const Parser,
+                \\        allocator: std.mem.Allocator,
+                \\        oom: bool = false,
+                \\
+                \\        pub fn cb(self: *@This(), terminal: u32) bool {
+                \\            const tag: Token.Tag = @enumFromInt(terminal);
+                \\            if (self.parser.accepts(self.allocator, tag) catch {
+                \\                self.oom = true;
+                // Abort on OOM
+                \\                return false;
+                \\            })
+                \\            return self.user_cb(self.user_ctx, tag);
+                \\        }
+                \\    };
+                \\    var ctx: Ctx = .{.user_ctx = context, .user_cb = callback, .parser = &self, .allocator = allocator};
+                \\    listNonRejectTerminals(state, ctx, Ctx.cb);
+                \\}
+                \\
+            );
+        }
         try self.z.writeLine("fn isNodeForming(nt: NtSize) bool {");
         self.z.indent(); // fn isNodeForming
         try self.z.printLine("return nt < {};", .{symbol_spec.nonterminals.node_forming_count});
@@ -485,6 +516,51 @@ pub const ParserSkeleton = struct {
         try self.z.writeNewline();
         try self.z.writeLine("fn action(state: StateSize, lookahead: Token.TagSize) Action {");
         self.z.indent();
+    }
+
+    /// Implement `Parser.listNonRejectTerminals(state, context, callback)`:
+    /// calls `callback(context, terminal)` with all `terminal`s in ACTION row
+    /// for `state` that are non-reject. Only implement if this method returns
+    /// true.
+    pub fn implementListNonRejectTerminals(self: *@This()) std.Io.Writer.Error!bool {
+        if (!self.config.list_accepted)
+            return false;
+        try self.z.writeNewline();
+        try self.z.writeLine("fn listNonRejectTerminals(state: StateSize, context: anytype, callback: *const fn (@TypeOf(context), u32) bool) void {");
+        self.z.indent();
+        return true;
+    }
+
+    /// Implementation of `Parser.listNonRejectTerminals` using a lookup table
+    /// `[_][]const u32` (if not `nullable`) or `[_]?[]const u32`
+    /// (if `nullable`). `null` means ALL terminals are not rejected. Store
+    /// your table in in local variable `lookup`.
+    pub fn listNonRejectTerminalsByLookup(self: *@This(), nullable: bool) std.Io.Writer.Error!void {
+        if (nullable) {
+            try self.z.writeLine("if (lookup[state]) |slice| {");
+            self.z.indent();
+        } else {
+            try self.z.writeLine("const slice = lookup[state];");
+        }
+        try self.z.writeLines(
+            \\for (slice) |terminal| {
+            \\    if (!callback(context, terminal)) {
+            \\        break;
+            \\    }
+            \\}
+        );
+        if (nullable) {
+            self.z.dedent();
+            try self.z.writeLines(
+                \\} else {
+                \\    for (0..std.meta.fields(Token.Tag).len) |terminal| {
+                \\        if (!callback(context, terminal)) {
+                \\            break;
+                \\        }
+                \\    }
+                \\}
+            );
+        }
     }
 
     pub fn endMethod(self: *@This()) std.Io.Writer.Error!void {

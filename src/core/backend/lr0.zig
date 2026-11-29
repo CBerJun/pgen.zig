@@ -123,10 +123,15 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
         pub fn endTableGen(self: *@This()) Error!void {
             const symbol_spec = self.symbol_spec.?;
             try self.skeleton.writeProlog(symbol_spec, self.productions);
+            const actions = self.action_table.items;
             try switch (self.action_packing) {
-                .@"packed" => lr0ActionTableToActionMethodPacked(self.skeleton, symbol_spec, self.action_table.items, self.allocator),
-                .nested_switch => lr0ActionTableToActionMethodSwitch(self.skeleton, symbol_spec, self.action_table.items),
+                .@"packed" => lr0ActionTableToActionMethodPacked(self.skeleton, symbol_spec, actions, self.allocator),
+                .nested_switch => lr0ActionTableToActionMethodSwitch(self.skeleton, symbol_spec, actions),
             };
+            if (try self.skeleton.implementListNonRejectTerminals()) {
+                try lr0ActionTableToListNonRejectTerminals(self.skeleton, actions);
+                try self.skeleton.endMethod();
+            }
             try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
             const num_states: u32 = @intCast(self.conflict_handler.state_counter);
             try self.skeleton.writeEpilog(num_states);
@@ -234,3 +239,24 @@ const Lr0ActionTablePackerBackend = struct {
         return .{ .row = &self.actions[state], .eoi = self.eoi };
     }
 };
+
+fn lr0ActionTableToListNonRejectTerminals(skeleton: *ParserSkeleton, actions: []Lr0ActionRow) std.Io.Writer.Error!void {
+    try skeleton.z.writeIndent();
+    try skeleton.z.out.writeAll("const lookup = [_]?[]const u32{");
+    for (actions) |row| {
+        switch (row) {
+            .reject => try skeleton.z.out.writeAll("&.{}"),
+            .reduce => try skeleton.z.out.writeAll("null"),
+            .shift => |shifts| {
+                try skeleton.z.out.writeAll("&[_]u32{");
+                for (shifts.items) |shift| {
+                    try skeleton.z.out.print("{},", .{shift.terminal});
+                }
+                try skeleton.z.out.writeByte('}');
+            },
+        }
+        try skeleton.z.out.writeByte(',');
+    }
+    try skeleton.z.out.writeAll("};\n"); // end const lookup
+    try skeleton.listNonRejectTerminalsByLookup(true);
+}

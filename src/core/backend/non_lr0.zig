@@ -83,14 +83,14 @@ pub const ActionRow = struct {
 
 /// Convert action table (`std.ArrayList(ActionRow)`) into `Parser.action`
 /// method in generated parser, using nested `switch` (naive).
-pub fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, action_table: std.ArrayList(ActionRow), skeleton: *ParserSkeleton) std.Io.Writer.Error!void {
-    const num_states: u32 = @intCast(action_table.items.len);
+pub fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, action_table: []ActionRow, skeleton: *ParserSkeleton) std.Io.Writer.Error!void {
+    const num_states: u32 = @intCast(action_table.len);
     const state_bits = skeleton.stateBits(num_states);
     const tag_bits = skeleton.tagBackingIntBits(symbol_spec);
     try skeleton.implementAction();
     try skeleton.z.writeLine("return switch (state) {");
     skeleton.z.indent(); // outer switch
-    for (action_table.items, 0..) |action_row, state| {
+    for (action_table, 0..) |action_row, state| {
         try skeleton.z.writeIndent();
         try skeleton.z.out.print("{} => switch (lookahead) {{", .{state});
         var terminals_written: u32 = @intCast(action_row.shifts.items.len);
@@ -136,8 +136,8 @@ pub fn actionTableToActionMethodSwitch(symbol_spec: *const sym.SymbolSpec, actio
 
 /// Similar to `actionTableToActionMethodSwitch` but generate more efficient
 /// parser using constant arrays packed with data.
-pub fn actionTableToActionMethodPacked(symbol_spec: *const sym.SymbolSpec, action_table: std.ArrayList(ActionRow), skeleton: *ParserSkeleton, scrap_allocator: std.mem.Allocator) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
-    var backend = try ActionTablePackerBackend.init(scrap_allocator, action_table.items, &symbol_spec.terminals);
+pub fn actionTableToActionMethodPacked(symbol_spec: *const sym.SymbolSpec, action_table: []ActionRow, skeleton: *ParserSkeleton, scrap_allocator: std.mem.Allocator) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
+    var backend = try ActionTablePackerBackend.init(scrap_allocator, action_table, &symbol_spec.terminals);
     defer backend.deinit();
     var packer = try packer_common.Packer(ActionTablePackerBackend).init(symbol_spec, &backend, scrap_allocator);
     defer packer.deinit();
@@ -331,3 +331,21 @@ const ActionTablePackerBackend = struct {
         };
     }
 };
+
+pub fn actionTableToListNonRejectTerminals(skeleton: *ParserSkeleton, actions: []ActionRow) std.Io.Writer.Error!void {
+    try skeleton.z.writeIndent();
+    try skeleton.z.out.writeAll("const lookup = [_][]const u32{");
+    for (actions) |row| {
+        try skeleton.z.out.writeAll("&[_]u32{");
+        for (row.shifts.items) |shift| {
+            try skeleton.z.out.print("{},", .{shift.terminal});
+        }
+        for (row.reduces.items) |group| {
+            for (group.lookaheads) |lookahead| {
+                try skeleton.z.out.print("{},", .{lookahead});
+            }
+        }
+        try skeleton.z.out.writeAll("},");
+    }
+    try skeleton.listNonRejectTerminalsByLookup(false);
+}
