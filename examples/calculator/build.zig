@@ -24,6 +24,8 @@ pub fn build(b: *std.Build) void {
         \\    _ = allocator;
         \\}
     );
+    // This has implication in memory management of tokens:
+    run_pgen.addArg("-cst-owns-token");
     run_pgen.addFileArg(b.path("src/grammar.txt"));
     const parser_mod = b.createModule(.{
         .root_source_file = parser_src,

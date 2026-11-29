@@ -33,6 +33,8 @@ pub fn main(init: std.process.Init) !u8 {
     var parser = try parser_mod.Parser.init(arena);
     defer parser.deinit(arena);
     while (try tokenizer.nextToken()) |token| {
+        // errdefer since the `parser` owns `token` once `.feed()` succeeds
+        // as we've specified `-cst-owns-token` in build.zig.
         errdefer token.deinit(arena);
         // Demonstration of `Parser.accepts`; normally you won't need it just
         // to do a regular parse.
@@ -43,7 +45,7 @@ pub fn main(init: std.process.Init) !u8 {
         try parser.feed(arena, token);
         if (token.tag == .@"$") {
             // The EOI token does not end up in the CST and needs to be freed
-            // separately since we specified -cst-owns-token.
+            // separately.
             token.deinit(arena);
         }
     }
