@@ -21,6 +21,7 @@ pub fn main(init: std.process.Init) !u8 {
     var stdout_buffer: [1024]u8 = undefined;
     var stdout_file_writer: std.Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
     const stdout_writer = &stdout_file_writer.interface;
+    defer stdout_writer.flush() catch {};
 
     var expression_reader: std.Io.Reader = .fixed(expression_src);
     var tokenizer: Tokenizer = .{
@@ -33,6 +34,12 @@ pub fn main(init: std.process.Init) !u8 {
     defer parser.deinit(arena);
     while (try tokenizer.nextToken()) |token| {
         errdefer token.deinit(arena);
+        // Demonstration of `Parser.accepts`; normally you won't need it just
+        // to do a regular parse.
+        if (!try parser.accepts(arena, token.tag)) {
+            try stdout_writer.print("Parse failed: unexpected token \"{s}\"\n", .{@tagName(token.tag)});
+            // The `feed` below will fail too.
+        }
         try parser.feed(arena, token);
         if (token.tag == .@"$") {
             // The EOI token does not end up in the CST and needs to be freed
@@ -48,8 +55,6 @@ pub fn main(init: std.process.Init) !u8 {
     const evaluator: Evaluator = .{};
     const result = try evaluator.evalExpr(cst);
     try stdout_writer.print("The result is: {}\n", .{result});
-
-    try stdout_writer.flush();
     return 0;
 }
 

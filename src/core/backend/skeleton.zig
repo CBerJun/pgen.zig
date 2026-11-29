@@ -385,12 +385,14 @@ pub const ParserSkeleton = struct {
             \\    var extra_states: std.ArrayList(StateSize) = .empty;
             \\    defer extra_states.deinit(allocator);
             // Simulated stack = self.state_stack[0..base] ++ extra_states
+            // The original stack may be popped empty so `base` as an unsigned
+            // cannot store len-1.
             \\    var base = self.state_stack.items.len;
             \\    while (true) {
             \\        const state = if (extra_states.items.len > 0)
-            \\            extra_states.items[extra_states.items.len - 1]
+            \\            extra_states.getLast()
             \\        else
-            \\            self.state_stack[base - 1];
+            \\            self.state_stack.items[base - 1];
             \\        switch (action(state, T)) {
             \\            .shift, .accept => return true,
             \\            .reduce => |prod_id| {
@@ -398,12 +400,18 @@ pub const ParserSkeleton = struct {
             \\                const rhs_len = rhs_len_table[prod_id];
             // We could use saturating subtraction here but that's probably
             // not getting more efficient code gen.
-            \\                if (rhs_len <= extra_states.items.len) {
+            \\                var new_state: StateSize = undefined;
+            \\                if (rhs_len < extra_states.items.len) {
             \\                    extra_states.items.len -= rhs_len;
+            \\                    new_state = extra_states.getLast();
             \\                } else {
             \\                    base -= rhs_len - extra_states.items.len;
             \\                    extra_states.items.len = 0;
+            \\                    new_state = self.state_stack.items[base - 1];
             \\                }
+            // Push the new state, note we have to obtain the latest state now
+            // after the popping.
+            \\                try extra_states.append(allocator, gotoTable(new_state, lhs_table[prod_id]));
             \\            },
             \\            .reject => return false,
             \\        }
