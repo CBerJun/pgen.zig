@@ -81,8 +81,8 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
         pub fn endTableGen(self: *@This()) Error!void {
             const symbol_spec = self.symbol_spec.?;
             try self.skeleton.writeProlog(symbol_spec, self.productions);
-            const actions = self.action_handler.action_table.items;
             try self.action_handler.done(self.allocator);
+            const actions = self.action_handler.action_table.items;
             try switch (self.action_packing) {
                 .@"packed" => non_lr0.actionTableToActionMethodPacked(symbol_spec, actions, self.skeleton, self.allocator),
                 .nested_switch => non_lr0.actionTableToActionMethodSwitch(symbol_spec, actions, self.skeleton),
