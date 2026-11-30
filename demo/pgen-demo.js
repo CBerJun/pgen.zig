@@ -22,7 +22,7 @@ const packingMap = {
 // ---
 
 // Config input field validation already done
-function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountBits, indentSpaces) {
+function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountBits, indentSpaces, listAccepted) {
     err = (message) => ({
         stderrText: message,
         stdoutText: "",
@@ -53,7 +53,7 @@ function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountB
     pgenRun(
         inBuffer, inLen, stderr, stdout,
         algorithm, cstOwnsToken, rrResolver, packing,
-        nodeCountBits, indentSpaces,
+        nodeCountBits, indentSpaces, listAccepted,
     );
     freeBuffer(inBuffer, inLen);
 
@@ -76,18 +76,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const packing = document.getElementById("packing");
     const nodeCountBits = document.getElementById("node-count-bits");
     const indentSpaces = document.getElementById("indent-spaces");
+    const listAccepted = document.getElementById("list-accepted");
     const stderrBox = document.getElementById("output-stderr");
     const stdoutBox = document.getElementById("output-stdout");
     let debounceTimer = null;
     function goParse() {
         const nodeCountBitsValue = nodeCountBits.valueAsNumber;
-        console.log(nodeCountBitsValue);
         if (!Number.isInteger(nodeCountBitsValue) || nodeCountBitsValue < nodeCountBits.min || nodeCountBitsValue > nodeCountBits.max) {
             stderrBox.textContent = "invalid node count bits";
             return;
         }
         const indentSpacesValue = indentSpaces.valueAsNumber;
-        console.log(indentSpacesValue);
         if (!Number.isInteger(indentSpacesValue) || indentSpacesValue < indentSpaces.min || indentSpacesValue > indentSpaces.max) {
             stderrBox.textContent = "invalid indent spaces";
             return;
@@ -99,6 +98,7 @@ document.addEventListener('DOMContentLoaded', () => {
             packingMap[packing.value],
             nodeCountBitsValue,
             indentSpacesValue,
+            listAccepted.checked,
         );
         stderrBox.textContent = (stderrText.length > 0) ? stderrText : "(no error)";
         stdoutBox.textContent = (stdoutText.length > 0) ? stdoutText : "(no output)";
@@ -109,7 +109,7 @@ document.addEventListener('DOMContentLoaded', () => {
         debounceTimer = setTimeout(goParse, 500);
     }
     inputSource.addEventListener('input', onInputChanged);
-    [cstOwnsToken, algo, rrResolverTag, packing, nodeCountBits, indentSpaces].forEach((x) => {
+    [cstOwnsToken, algo, rrResolverTag, packing, nodeCountBits, indentSpaces, listAccepted].forEach((x) => {
         x.addEventListener('change', onInputChanged);
     });
 });

@@ -18,6 +18,7 @@ export fn pgenRun(
     packing: u8,
     node_count_bits: u16,
     indent_spaces: u8,
+    list_accepted: bool,
 ) void {
     const src: []const u8 = src_ptr[0..src_len];
     var fixed_reader: std.Io.Reader = .fixed(src);
@@ -61,6 +62,7 @@ export fn pgenRun(
         },
         .node_count_bits = node_count_bits,
         .indent_spaces = indent_spaces,
+        .list_accepted = list_accepted,
     });
     driver.go() catch |err| {
         switch (err) {
