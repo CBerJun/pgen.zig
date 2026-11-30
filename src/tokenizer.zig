@@ -225,13 +225,18 @@ pub fn formatWordOrString(token: psr.Token, writer: *std.Io.Writer) std.Io.Write
 
 /// Display any pgen.zig's meta token tag.
 pub fn formatTokenTag(tag: psr.Token.Tag, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    return writer.writeAll(switch (tag) {
-        .WORD => "word",
-        .STRING => "string",
-        .@"$" => "end of file",
-        // TODO
-        else => @tagName(tag),
-    });
+    switch (tag) {
+        .WORD => try writer.writeAll("word"),
+        .STRING => try writer.writeAll("string"),
+        .@"$" => try writer.writeAll("end of file"),
+        else => {
+            const literal = tag.info().literal;
+            // For both keyword and punctuation: use single quotes to surround them.
+            try writer.writeByte('\'');
+            try writer.writeAll(literal.content);
+            try writer.writeByte('\'');
+        },
+    }
 }
 
 /// Display any pgen.zig's meta token.
