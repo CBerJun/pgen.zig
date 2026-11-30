@@ -241,9 +241,14 @@ pub fn formatTokenTag(tag: psr.Token.Tag, writer: *std.Io.Writer) std.Io.Writer.
 
 /// Display any pgen.zig's meta token.
 pub fn formatToken(token: psr.Token, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    return switch (token.tag) {
-        .WORD, .STRING => formatWordOrString(token, writer),
+    switch (token.tag) {
+        .STRING => try formatStringToken(token, writer),
+        .WORD => {
+            try writer.writeByte('\'');
+            try writer.writeAll(token.payload.word);
+            try writer.writeByte('\'');
+        },
         // For tokens without payload, only `tag` matters
-        else => |tag| formatTokenTag(tag, writer),
-    };
+        else => |tag| try formatTokenTag(tag, writer),
+    }
 }
