@@ -231,12 +231,17 @@ pub const Token = struct {
 
         pub const Info = union(enum) {
             literal: Literal,
-            named: [:0]const u8,
+            /// Get its name using `@tagName`
+            named,
             eoi,
 
             pub const Literal = struct {
                 content: [:0]const u8,
-                suffix: [:0]const u8,
+                suffix: Suffix,
+
+                pub const Suffix = enum {
+                    // ... Each suffix becomes one item. The empty suffix gets the name @".".
+                };
             };
         };
 

@@ -92,44 +92,60 @@ pub const ParserSkeleton = struct {
         try self.z.writeLine("@\"$\",");
 
         // `Token.Tag` other members
+        try self.z.writeNewline();
+        try self.z.writeLine("pub const Info = union(enum) {");
+        self.z.indent(); // union(enum) Info
         try self.z.writeLines(
-            \\pub const Info = union(enum) {
-            \\    literal: Literal,
-            \\    named: [:0]const u8,
-            \\    eoi,
+            \\literal: Literal,
+            \\/// Obtain the name by calling `@tagName` on the token tag
+            \\named,
+            \\eoi,
             \\
-            \\    pub const Literal = struct {
-            \\        content: [:0]const u8,
-            \\        suffix: [:0]const u8,
-            \\    };
-            \\};
+        );
+        try self.z.writeLine("pub const Literal = struct {");
+        self.z.indent(); // struct Literal
+        try self.z.writeLines(
+            \\content: [:0]const u8,
+            \\suffix: Suffix,
             \\
+        );
+        try self.z.writeLine("pub const Suffix = enum {");
+        self.z.indent(); // enum Suffix
+        for (symbol_spec.terminals.literal) |collection| {
+            try self.z.writeIndent();
+            try emit.identifierToZig(collection.suffix, self.z.out);
+            try self.z.out.writeAll(",\n");
+        }
+        self.z.dedent(); // end enum Suffix
+        try self.z.writeLine("};");
+        self.z.dedent(); // end struct Literal
+        try self.z.writeLine("};");
+        self.z.dedent(); // end union(enum) Info
+        try self.z.writeLine("};");
+        try self.z.writeNewline();
+        try self.z.writeLines(
             \\/// Runtime reflection
             \\pub fn info(self: @This()) Info {
         );
         self.z.indent(); // fn tagInfo
-        try self.z.writeLine("const lookup = [_]Info{");
+        try self.z.writeLine("const lookup = [_]Info.Literal{");
         self.z.indent(); // const lookup
         for (symbol_spec.terminals.literal) |collection| {
             for (collection.literals) |content| {
                 try self.z.writeIndent();
-                try self.z.out.writeAll(".{.literal = .{.content = \"");
+                try self.z.out.writeAll(".{.content = \"");
                 try std.zig.stringEscape(content, self.z.out);
-                try self.z.out.writeAll("\", .suffix = \"");
-                try std.zig.stringEscape(collection.suffix, self.z.out);
-                try self.z.out.writeAll("\"}},\n");
+                try self.z.out.writeAll("\", .suffix = .");
+                try emit.identifierToZig(collection.suffix, self.z.out);
+                try self.z.out.writeAll("},\n");
             }
         }
-        for (symbol_spec.terminals.named) |name| {
-            try self.z.writeIndent();
-            try self.z.out.writeAll(".{.named = \"");
-            try std.zig.stringEscape(name, self.z.out);
-            try self.z.out.writeAll("\"},\n");
-        }
-        try self.z.writeLine(".eoi");
         self.z.dedent(); // end const lookup
         try self.z.writeLine("};");
-        try self.z.writeLine("return lookup[@intFromEnum(self)];");
+        try self.z.writeLine("const T = @intFromEnum(self);");
+        try self.z.writeLine("if (T < lookup.len) return .{.literal = lookup[T]};");
+        try self.z.printLine("if (T == {}) return .eoi;", .{symbol_spec.terminals.eoi});
+        try self.z.writeLine("return .named;");
         self.z.dedent(); // end fn tagInfo
         try self.z.writeLine("}");
 
