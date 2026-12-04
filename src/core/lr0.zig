@@ -315,7 +315,96 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
     };
 }
 
-/// An LR(0) item -- a production with a dot.
+/// Compacts all possible LR(0) items of a CFG into dense integer IDs.
+/// This is not really demanded by LR(0)/SLR but becomes important in more
+/// advanced algorithms starting from canonical LR(1); but LR(0)/SLR can still
+/// benefit from it.
+pub const CompactItems = struct {
+    allocator: std.mem.Allocator,
+    /// Total number of possible LR(0) items for this grammar
+    n: Id,
+    /// Production IDs, undefined for the augmented production items (ID 0, 1)
+    productions: [*]u32,
+    /// Position of dots
+    dots: [*]u32,
+    /// ID of item for that production with dot at 0. Length is num productions.
+    base: []Id,
+
+    /// Size of integer used for an item ID.
+    pub const Id = usize;
+    pub const augmented_production = std.math.maxInt(u32);
+    /// The item S' -> . S $
+    pub const augmented_0 = 0;
+    /// The item S' -> S . $
+    pub const augmented_1 = 1;
+    // S' -> S $ . is impossible since we never shift $; we just accept.
+
+    pub fn init(productions: cfg.CfgProductions, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+        // Count `n` first.
+        var n: Id = 2; // The two augmented items
+        for (productions.rhs[0..productions.count]) |rhs| {
+            // Each item X -> A1 A2 ... Ak corresponds to k+1 dot positions
+            n += rhs.len;
+        }
+        n += productions.count;
+        // Allocate and populate
+        var compact_productions = try allocator.alloc(u32, n);
+        errdefer allocator.free(compact_productions);
+        var dots = try allocator.alloc(u32, n);
+        errdefer allocator.free(dots);
+        var base = try allocator.alloc(Id, productions.count);
+        errdefer allocator.free(base);
+        dots[0] = 0;
+        dots[1] = 1;
+        n = 2;
+        for (0..productions.count) |prod_id| {
+            const rhs = productions.rhs[prod_id];
+            @memset(compact_productions[n..][0 .. rhs.len + 1], prod_id);
+            base[prod_id] = n;
+            for (0..rhs.len + 1) |dot| {
+                dots[n] = @intCast(dot);
+                n += 1;
+            }
+        }
+        return .{
+            .allocator = allocator,
+            .n = n,
+            .productions = compact_productions.ptr,
+            .dots = dots.ptr,
+            .base = base,
+        };
+    }
+
+    pub fn deinit(self: *@This()) void {
+        self.allocator.free(self.productions[0..self.n]);
+        self.allocator.free(self.dots[0..self.n]);
+        self.allocator.free(self.base);
+        self.* = undefined;
+    }
+
+    /// Get the production ID associated with an item, or null if it's the
+    /// augmented production.
+    pub fn productionOf(self: @This(), id: Id) ?u32 {
+        return if (id < 2) blk: {
+            @branchHint(.unlikely);
+            break :blk null;
+        } else self.productions[id];
+    }
+
+    /// Get dot position for an item.
+    pub fn dotOf(self: @This(), id: Id) u32 {
+        return self.dots[id];
+    }
+
+    /// Convert a (non-augmented) item into its compact ID.
+    pub fn idOf(self: @This(), production: u32, dot: u32) Id {
+        const id = self.base[production] + dot;
+        std.debug.assert(self.productions[id] == production);
+        return id;
+    }
+};
+
+/// A materialized LR(0) item -- a production with a dot.
 /// **Always be careful if you are handling the augmented production.**
 pub const Item = struct {
     /// Production ID. This is an index into `cfg.CfgProductions.rhs`, or
