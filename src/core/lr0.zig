@@ -315,21 +315,6 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
     };
 }
 
-pub const Action = union(enum) {
-    shift: struct {
-        /// State to transition to
-        state: u32,
-    },
-    reduce: struct {
-        /// Reducing to which nonterminal?
-        nonterminal: u32,
-        /// Number of symbols on RHS, i.e. number of states to pop
-        num_items: u32,
-    },
-    accept,
-    reject,
-};
-
 /// An LR(0) item -- a production with a dot.
 /// **Always be careful if you are handling the augmented production.**
 pub const Item = struct {
