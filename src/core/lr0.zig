@@ -321,25 +321,29 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
 /// benefit from it.
 pub const CompactItems = struct {
     allocator: std.mem.Allocator,
-    /// Total number of possible LR(0) items for this grammar
-    n: Id,
-    /// Production IDs, undefined for the augmented production items (ID 0, 1)
-    productions: [*]u32,
-    /// Position of dots
-    dots: [*]u32,
+    /// Metadata required by LR algorithms on an item; they don't actually need
+    /// the exact production ID and dot position :)
+    info: []Info,
     /// ID of item for that production with dot at 0. Length is num productions.
     base: []Id,
 
+    pub const Info = union(enum) {
+        /// Symbol after the dot (if dot is midway in production). This avoids
+        /// another lookup in `CfgProductions`.
+        midway: cfg.Symbol,
+        /// Production ID corresponding to this item. Undefined for `augmented_1`.
+        end: u32,
+    };
+
     /// Size of integer used for an item ID.
     pub const Id = usize;
-    pub const augmented_production = std.math.maxInt(u32);
     /// The item S' -> . S $
     pub const augmented_0 = 0;
     /// The item S' -> S . $
     pub const augmented_1 = 1;
     // S' -> S $ . is impossible since we never shift $; we just accept.
 
-    pub fn init(productions: cfg.CfgProductions, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+    pub fn init(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
         // Count `n` first.
         var n: Id = 2; // The two augmented items
         for (productions.rhs[0..productions.count]) |rhs| {
@@ -348,59 +352,50 @@ pub const CompactItems = struct {
         }
         n += productions.count;
         // Allocate and populate
-        var compact_productions = try allocator.alloc(u32, n);
-        errdefer allocator.free(compact_productions);
-        var dots = try allocator.alloc(u32, n);
-        errdefer allocator.free(dots);
+        var info = try allocator.alloc(Info, n);
+        errdefer allocator.free(info);
         var base = try allocator.alloc(Id, productions.count);
         errdefer allocator.free(base);
-        dots[0] = 0;
-        dots[1] = 1;
+        info[0] = .{ .midway = .{ .nonterminal = symbol_spec.nonterminals.entry } };
+        info[1] = .{ .end = undefined };
         n = 2;
         for (0..productions.count) |prod_id| {
             const rhs = productions.rhs[prod_id];
-            @memset(compact_productions[n..][0 .. rhs.len + 1], prod_id);
             base[prod_id] = n;
-            for (0..rhs.len + 1) |dot| {
-                dots[n] = @intCast(dot);
+            for (0..rhs.len) |dot| {
+                info[n] = .{ .midway = rhs[dot] };
                 n += 1;
             }
+            info[n] = .{ .end = prod_id };
+            n += 1;
         }
         return .{
             .allocator = allocator,
-            .n = n,
-            .productions = compact_productions.ptr,
-            .dots = dots.ptr,
+            .info = info,
             .base = base,
         };
     }
 
     pub fn deinit(self: *@This()) void {
-        self.allocator.free(self.productions[0..self.n]);
-        self.allocator.free(self.dots[0..self.n]);
+        self.allocator.free(self.info);
         self.allocator.free(self.base);
         self.* = undefined;
     }
 
-    /// Get the production ID associated with an item, or null if it's the
-    /// augmented production.
-    pub fn productionOf(self: @This(), id: Id) ?u32 {
-        return if (id < 2) blk: {
-            @branchHint(.unlikely);
-            break :blk null;
-        } else self.productions[id];
+    /// Total number of possible LR(0) items for this grammar
+    pub fn totalItems(self: @This()) usize {
+        return self.info.len;
     }
 
-    /// Get dot position for an item.
-    pub fn dotOf(self: @This(), id: Id) u32 {
-        return self.dots[id];
+    /// Get the item with current item's dot advanced one position to the right.
+    pub fn advanceDot(self: @This(), id: Id) Id {
+        std.debug.assert(self.info[id] == .midway);
+        return id + 1;
     }
 
     /// Convert a (non-augmented) item into its compact ID.
     pub fn idOf(self: @This(), production: u32, dot: u32) Id {
-        const id = self.base[production] + dot;
-        std.debug.assert(self.productions[id] == production);
-        return id;
+        return self.base[production] + dot;
     }
 };
 
