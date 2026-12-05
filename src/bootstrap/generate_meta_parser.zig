@@ -26,6 +26,9 @@ pub fn main(init: std.process.Init) !void {
     const tarjan = try ds.getFirstTarjan();
     const reachability = try ds.getFirstReachability();
 
+    var compact_items = try pgen_core.lr0.CompactItems.init(meta_cfg.meta_symbol_spec, meta_cfg.meta_productions, allocator);
+    defer compact_items.deinit();
+
     var out_buffer: [512]u8 = undefined;
     var out_writer = file.writer(init.io, &out_buffer);
     const writer = &out_writer.interface;
@@ -84,6 +87,7 @@ pub fn main(init: std.process.Init) !void {
     try pgen_core.lr0.lr0(
         meta_cfg.meta_symbol_spec,
         meta_cfg.meta_productions,
+        compact_items,
         tarjan,
         reachability,
         @TypeOf(backend),

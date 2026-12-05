@@ -335,8 +335,21 @@ pub const CompactItems = struct {
         end: u32,
     };
 
+    /// Works on **sorted** `[]Id`.
+    pub const SetHashContext = struct {
+        pub fn hash(_: @This(), x: []const Id) u64 {
+            std.debug.assert(std.meta.hasUniqueRepresentation(Id));
+            return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(x));
+        }
+        pub fn eql(_: @This(), x: []const Id, y: []const Id) bool {
+            return std.mem.eql(Id, x, y);
+        }
+    };
+
     /// Size of integer used for an item ID.
     pub const Id = usize;
+    /// Arbitrary ordering between items.
+    pub const idSort = std.sort.asc(Id);
     /// The item S' -> . S $
     pub const augmented_0 = 0;
     /// The item S' -> S . $
@@ -366,7 +379,7 @@ pub const CompactItems = struct {
                 info[n] = .{ .midway = rhs[dot] };
                 n += 1;
             }
-            info[n] = .{ .end = prod_id };
+            info[n] = .{ .end = @intCast(prod_id) };
             n += 1;
         }
         return .{
@@ -397,6 +410,21 @@ pub const CompactItems = struct {
     pub fn idOf(self: @This(), production: u32, dot: u32) Id {
         return self.base[production] + dot;
     }
+
+    /// This takes logarithmic time to the number of productions.
+    pub fn materialize(self: @This(), id: Id) Item {
+        if (id < 2) {
+            return .{ .production = Item.augmented_production, .dot = @intCast(id) };
+        }
+        const cmp = struct {
+            pub fn cmp(context: Id, item: Id) std.math.Order {
+                return std.math.order(context, item);
+            }
+        }.cmp;
+        const i = std.sort.upperBound(Id, self.base, id, cmp);
+        // `self.base[i]` is the next production's base.
+        return .{ .production = @intCast(i - 1), .dot = @intCast(id - self.base[i - 1]) };
+    }
 };
 
 /// A materialized LR(0) item -- a production with a dot.
@@ -406,6 +434,7 @@ pub const Item = struct {
     /// the augmented production "S' -> S $" if equal to `augmented_production`.
     production: u32,
     /// Dot position (before i-th symbol of rhs, or at the end if i = rhs.len)
+    /// TODO: maybe usize?
     dot: u32,
 
     pub const augmented_production = std.math.maxInt(u32);
@@ -426,29 +455,6 @@ pub const Item = struct {
     }
 };
 
-/// To hash item sets, we sort them and combine the individual hashes in
-/// order. Thus, this context assumes all keys are sorted.
-pub const ItemSetHashContext = struct {
-    pub fn hash(_: @This(), x: []Item) u64 {
-        var hasher: std.hash.Wyhash = .init(0);
-        for (x) |item| {
-            const v = item.hash();
-            hasher.update(std.mem.asBytes(&v));
-        }
-        return hasher.final();
-    }
-    pub fn eql(_: @This(), x: []Item, y: []Item) bool {
-        if (x.len != y.len)
-            return false;
-        if (x.len == 0 or x.ptr == y.ptr)
-            return true;
-        for (x, y) |a, b|
-            if (!a.eql(b))
-                return false;
-        return true;
-    }
-};
-
 /// Compute all nonterminals that can immediately appear after the dot in
 /// any given item in the `core_set`.
 /// This essentially implicitly computes closure set of a core set of LR(0)
@@ -458,28 +464,18 @@ pub const ItemSetHashContext = struct {
 /// to the set if there is an item of the form "Y -> beta . X gamma".
 /// Let `G` be `firstGraph(...)`. `tarjan` must be `G.tarjanScc(...)`.
 /// `first_reachability` must be `G.reachability(tarjan, ...)`.
-pub fn reachableNtsAfterDot(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, tarjan: digraph.TarjanSccResult, first_reachability: digraph.ReachDpResult, core_set: []const Item, allocator: std.mem.Allocator) std.mem.Allocator.Error!std.DynamicBitSetUnmanaged {
+pub fn reachableNtsAfterDot(symbol_spec: sym.SymbolSpec, compact_items: CompactItems, tarjan: digraph.TarjanSccResult, first_reachability: digraph.ReachDpResult, core_set: []const CompactItems.Id, allocator: std.mem.Allocator) std.mem.Allocator.Error!std.DynamicBitSetUnmanaged {
+    // TODO: don't allocate: can be caller's responsibility
     var ans: std.DynamicBitSetUnmanaged = try .initEmpty(allocator, symbol_spec.nonterminals.count);
     errdefer ans.deinit(allocator);
 
     for (core_set) |item| {
-        var nt: ?u32 = null;
-        if (item.production == Item.augmented_production) { // S' -> S $
-            @branchHint(.unlikely);
-            if (item.dot == 0) {
-                nt = symbol_spec.nonterminals.entry;
-            }
-        } else {
-            const rhs = productions.rhs[item.production];
-            if (item.dot < rhs.len) {
-                switch (rhs[item.dot]) {
-                    .nonterminal => |x| nt = x,
-                    .terminal => {},
-                }
-            }
-        }
-        if (nt) |x| {
-            ans.setUnion(first_reachability.get(x, tarjan));
+        switch (compact_items.info[item]) {
+            .end => {},
+            .midway => |after_dot| switch (after_dot) {
+                .nonterminal => |x| ans.setUnion(first_reachability.get(x, tarjan)),
+                .terminal => {},
+            },
         }
     }
 
@@ -489,10 +485,11 @@ pub fn reachableNtsAfterDot(symbol_spec: sym.SymbolSpec, productions: cfg.CfgPro
 /// Describes neighbors of a state in DFA during generation of parse table.
 /// Mapping from a u32 (either nonterminal id or terminal id) to a list of
 /// core items in that neighbor state. See `lr0`.
+/// TODO: there's a better way to do it (sort once instead of hashmap)
 const DfaNeighborMap = struct {
-    mp: std.HashMapUnmanaged(u32, std.ArrayList(Item), std.hash_map.AutoContext(u32), std.hash_map.default_max_load_percentage),
+    mp: std.HashMapUnmanaged(u32, std.ArrayList(CompactItems.Id), std.hash_map.AutoContext(u32), std.hash_map.default_max_load_percentage),
 
-    pub const empty = @This(){ .mp = .empty };
+    pub const empty: @This() = .{ .mp = .empty };
 
     pub fn free(self: *@This(), allocator: std.mem.Allocator) void {
         var it = self.mp.valueIterator();
@@ -503,7 +500,7 @@ const DfaNeighborMap = struct {
     }
 
     /// Add an item to a neighbor state's core item set
-    pub fn addCoreItem(self: *@This(), allocator: std.mem.Allocator, key: u32, item: Item) std.mem.Allocator.Error!void {
+    pub fn addCoreItem(self: *@This(), allocator: std.mem.Allocator, key: u32, item: CompactItems.Id) std.mem.Allocator.Error!void {
         const gop = try self.mp.getOrPut(allocator, key);
         if (!gop.found_existing) {
             gop.value_ptr.* = .empty;
@@ -522,7 +519,7 @@ const DfaNeighborMap = struct {
     pub fn finalize(self: @This()) void {
         var it = self.mp.valueIterator();
         while (it.next()) |core_items| {
-            std.mem.sortUnstable(Item, core_items.items, {}, Item.cmp);
+            std.mem.sortUnstable(CompactItems.Id, core_items.items, {}, CompactItems.idSort);
         }
     }
 };
@@ -535,7 +532,7 @@ const DfaNeighborMap = struct {
 ///
 /// Backend must implement the following methods (`self: *Backend` omitted):
 /// ```
-/// fn beginTableGen(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, states: *const std.ArrayList([]Item), allocator: std.mem.Allocator) E!void
+/// fn beginTableGen(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, compact_items: *const CompactItems, states: *const std.ArrayList([]CompactItems.Id), allocator: std.mem.Allocator) E!void
 /// fn beginState() E!void
 /// fn acceptOnEoi() E!void
 /// fn reduce(production: u32) E!void
@@ -569,6 +566,7 @@ const DfaNeighborMap = struct {
 pub fn lr0(
     symbol_spec: sym.SymbolSpec,
     productions: cfg.CfgProductions,
+    compact_items: CompactItems,
     tarjan: digraph.TarjanSccResult,
     first_reachability: digraph.ReachDpResult,
     comptime Backend: type,
@@ -582,21 +580,19 @@ pub fn lr0(
     defer arena.deinit();
     const arena_allocator = arena.allocator();
 
-    // Mapping from state label (0 indexed) to core set
-    var states: std.ArrayList([]Item) = .empty;
+    // Mapping from state label (0 indexed) to core set (borrowed items)
+    var states: std.ArrayList([]const CompactItems.Id) = .empty;
     defer states.deinit(allocator);
-    // Mapping from core set to state label
-    var states_map: std.HashMapUnmanaged([]Item, u32, ItemSetHashContext, std.hash_map.default_max_load_percentage) = .empty;
+    // Mapping from core set to state label (borrowed keys)
+    var states_map: std.HashMapUnmanaged([]const CompactItems.Id, u32, CompactItems.SetHashContext, std.hash_map.default_max_load_percentage) = .empty;
     defer states_map.deinit(allocator);
 
     // Add the initial state (augmented entry production) labelled 0
-    var entry_item = try arena_allocator.alloc(Item, 1);
-    entry_item[0].production = Item.augmented_production;
-    entry_item[0].dot = 0; // Dot at beginning of rhs
-    try states_map.putNoClobber(allocator, entry_item, 0);
-    try states.append(allocator, entry_item);
+    const entry_item: [1]CompactItems.Id = .{CompactItems.augmented_0};
+    try states_map.putNoClobber(allocator, &entry_item, 0);
+    try states.append(allocator, &entry_item);
 
-    try backend.beginTableGen(&symbol_spec, &productions, &states, allocator);
+    try backend.beginTableGen(&symbol_spec, &productions, &compact_items, &states, allocator);
 
     // The "work list" always consists of states labelled from `state` to
     // `total_state-1` (inclusive). For each state in work list, we find the
@@ -610,7 +606,8 @@ pub fn lr0(
         // std.debug.print not available on freestanding OS
         if (builtin.target.os.tag != .freestanding and debug_dump_states) {
             std.debug.print("state {} core\n", .{state});
-            for (core_set) |item| {
+            for (core_set) |item_id| {
+                const item = compact_items.materialize(item_id); // This is expensive but it's for debugging anyway
                 if (item.production == Item.augmented_production) {
                     std.debug.print("  p=augmented", .{});
                 } else {
@@ -628,44 +625,27 @@ pub fn lr0(
         // Iterate through core set, which is a subset of closure
         var accept_on_eoi = false;
         for (core_set) |core_item| {
-            if (core_item.production == Item.augmented_production) {
+            if (core_item == CompactItems.augmented_1) {
                 @branchHint(.unlikely);
-                // S' -> S $
-                switch (core_item.dot) {
-                    0 => {
-                        try neighbor_goto.addCoreItem(allocator, symbol_spec.nonterminals.entry, Item{
-                            .production = Item.augmented_production,
-                            .dot = 1,
-                        });
-                    },
-                    1 => {
-                        std.debug.assert(!accept_on_eoi);
-                        accept_on_eoi = true;
-                    },
-                    // We never actually shift the EOI token. We accept.
-                    else => unreachable,
-                }
+                std.debug.assert(!accept_on_eoi);
+                accept_on_eoi = true;
             } else {
-                std.debug.assert(core_item.dot != 0);
-                const rhs = productions.rhs[core_item.production];
-                if (core_item.dot == rhs.len) {
-                    try backend.reduce(core_item.production);
-                } else {
-                    const neighbor_item: Item = .{
-                        .production = core_item.production,
-                        .dot = core_item.dot + 1,
-                    };
-                    switch (rhs[core_item.dot]) {
-                        .terminal => |tid| try neighbor_shift.addCoreItem(allocator, tid, neighbor_item),
-                        .nonterminal => |nt| try neighbor_goto.addCoreItem(allocator, nt, neighbor_item),
-                    }
+                switch (compact_items.info[core_item]) {
+                    .end => |production| try backend.reduce(production),
+                    .midway => |next_symbol| {
+                        const neighbor_item = compact_items.advanceDot(core_item);
+                        switch (next_symbol) {
+                            .terminal => |tid| try neighbor_shift.addCoreItem(allocator, tid, neighbor_item),
+                            .nonterminal => |nt| try neighbor_goto.addCoreItem(allocator, nt, neighbor_item),
+                        }
+                    },
                 }
             }
         }
 
         // Iterate through the rest of closure set, i.e. closure items that are
         // not in core set.
-        var nts_after_dot = try reachableNtsAfterDot(symbol_spec, productions, tarjan, first_reachability, core_set, allocator);
+        var nts_after_dot = try reachableNtsAfterDot(symbol_spec, compact_items, tarjan, first_reachability, core_set, allocator);
         defer nts_after_dot.deinit(allocator);
         var nt_it = nts_after_dot.iterator(.{});
         while (nt_it.next()) |nt| {
@@ -675,10 +655,7 @@ pub fn lr0(
                 if (rule.rhs.len == 0) {
                     try backend.reduce(rule.id);
                 } else {
-                    const neighbor_item: Item = .{
-                        .production = rule.id,
-                        .dot = 1,
-                    };
+                    const neighbor_item = compact_items.idOf(rule.id, 1);
                     switch (rule.rhs[0]) {
                         .terminal => |tid| try neighbor_shift.addCoreItem(allocator, tid, neighbor_item),
                         .nonterminal => |nt2| try neighbor_goto.addCoreItem(allocator, nt2, neighbor_item),
@@ -702,10 +679,10 @@ pub fn lr0(
             var it = neighbor.mp.iterator();
             while (it.next()) |entry| {
                 const core_items = entry.value_ptr.items;
-                const gop = try states_map.getOrPutAdapted(allocator, core_items, ItemSetHashContext{});
+                // Use `getOrPutAdapted` so we set the `key_ptr` ourself
+                const gop = try states_map.getOrPutAdapted(allocator, core_items, CompactItems.SetHashContext{});
                 if (!gop.found_existing) {
-                    const arena_core_items = try arena_allocator.dupe(Item, core_items);
-                    errdefer allocator.free(arena_core_items);
+                    const arena_core_items = try arena_allocator.dupe(CompactItems.Id, core_items);
                     gop.key_ptr.* = arena_core_items;
                     gop.value_ptr.* = @intCast(states.items.len);
                     try states.append(allocator, arena_core_items);

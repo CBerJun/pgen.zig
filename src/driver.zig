@@ -174,6 +174,8 @@ pub const Driver = struct {
         defer ds.deinit();
         const tarjan = try ds.getFirstTarjan();
         const first_reachability = try ds.getFirstReachability();
+        var compact_items = try pgen_core.lr0.CompactItems.init(cfg_managed.symbol_spec, cfg_managed.productions, self.allocator);
+        defer compact_items.deinit();
         var zig_emitter: pgen_core.backend.ZigEmitter = .init(self.output, self.config.indent_spaces);
         var parser_skeleton: pgen_core.backend.ParserSkeleton = .init(&zig_emitter, .{
             .token_extra = self.config.token_extra,
@@ -190,7 +192,7 @@ pub const Driver = struct {
                     inline else => |has_cr| {
                         switch (self.config.packing) {
                             inline else => |packing| {
-                                try self.goBackend(algo, has_cr, packing, conflict_resolver, &parser_skeleton, &ds, &cfg_managed, tarjan, first_reachability, sym_diagnostic);
+                                try self.goBackend(algo, has_cr, packing, conflict_resolver, &parser_skeleton, &ds, &cfg_managed, compact_items, tarjan, first_reachability, sym_diagnostic);
                             },
                         }
                     },
@@ -212,6 +214,7 @@ pub const Driver = struct {
         parser_skeleton: *pgen_core.backend.ParserSkeleton,
         ds: *pgen_core.lr0.DataStructures,
         cfg_managed: *pgen_core.ast2cfg.CfgManaged,
+        compact_items: pgen_core.lr0.CompactItems,
         tarjan: pgen_core.digraph.TarjanSccResult,
         first_reachability: pgen_core.digraph.ReachDpResult,
         sym_diagnostic: pgen_core.sym.DiagnosticInfo,
@@ -239,6 +242,7 @@ pub const Driver = struct {
         pgen_core.lr0.lr0(
             cfg_managed.symbol_spec,
             cfg_managed.productions,
+            compact_items,
             tarjan,
             first_reachability,
             @TypeOf(backend),

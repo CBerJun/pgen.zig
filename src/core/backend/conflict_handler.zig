@@ -15,8 +15,9 @@ pub fn ConflictHandler(comptime ConflictResolver: type) type {
         conflict_resolver: ConflictResolver,
         // Internal:
         productions: *const cfg.CfgProductions = undefined,
+        compact_items: *const lr0_core.CompactItems = undefined,
         /// A `states` of `null` means `beginTableGen` has not been called.
-        states: ?*const std.ArrayList([]lr0_core.Item) = null,
+        states: ?*const std.ArrayList([]const lr0_core.CompactItems.Id) = null,
         /// If there is a conflict, it will be logged to here.
         conflict_report: ?common.ReportedConflict(lr0_core.Item) = null,
         /// How many times `beginState` has been called
@@ -28,8 +29,9 @@ pub fn ConflictHandler(comptime ConflictResolver: type) type {
             self.* = undefined;
         }
 
-        pub fn beginTableGen(self: *@This(), productions: *const cfg.CfgProductions, states: *const std.ArrayList([]lr0_core.Item)) void {
+        pub fn beginTableGen(self: *@This(), productions: *const cfg.CfgProductions, compact_items: *const lr0_core.CompactItems, states: *const std.ArrayList([]const lr0_core.CompactItems.Id)) void {
             self.productions = productions;
+            self.compact_items = compact_items;
             self.states = states;
         }
 
@@ -66,12 +68,16 @@ pub fn ConflictHandler(comptime ConflictResolver: type) type {
         /// Report and store an *unresolved* conflict *at current state*.
         pub fn report(self: *@This(), action1: common.Action, action2: common.Action, lookahead: ?u32) std.mem.Allocator.Error!void {
             std.debug.assert(self.conflict_report == null);
-            const copied_core_set = try self.allocator.dupe(lr0_core.Item, self.states.?.items[self.state_counter - 1]);
-            errdefer self.allocator.free(copied_core_set);
+            const core = self.states.?.items[self.state_counter - 1];
+            const materialized_core = try self.allocator.alloc(lr0_core.Item, core.len);
+            errdefer self.allocator.free(materialized_core);
+            for (core, materialized_core) |item_id, *item_ptr| {
+                item_ptr.* = self.compact_items.materialize(item_id);
+            }
             self.conflict_report = common.ReportedConflict(lr0_core.Item){
                 .action1 = action1,
                 .action2 = action2,
-                .core_set = copied_core_set,
+                .core_set = materialized_core,
                 .lookahead = lookahead,
             };
         }

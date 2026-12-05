@@ -46,7 +46,7 @@ pub fn Lr0Backend(comptime ConflictResolver: type, comptime GotoHandler: type) t
 
         pub const Error = error{LrConflict} || std.Io.Writer.Error || std.mem.Allocator.Error || (if (ConflictResolver == void) error{} else ConflictResolver.Error);
 
-        pub fn beginTableGen(self: *@This(), symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, states: *const std.ArrayList([]lr0_core.Item), allocator: std.mem.Allocator) Error!void {
+        pub fn beginTableGen(self: *@This(), symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, compact_items: *const lr0_core.CompactItems, states: *const std.ArrayList([]const lr0_core.CompactItems.Id), allocator: std.mem.Allocator) Error!void {
             self.allocator = allocator;
             self.symbol_spec = symbol_spec;
             self.productions = productions;
@@ -59,7 +59,7 @@ pub fn Lr0Backend(comptime ConflictResolver: type, comptime GotoHandler: type) t
                 try self.goto_handler.begin(allocator, symbol_spec);
             }
             self.conflict_handler = .{ .allocator = allocator, .conflict_resolver = self.conflict_resolver };
-            self.conflict_handler.beginTableGen(productions, states);
+            self.conflict_handler.beginTableGen(productions, compact_items, states);
         }
         pub fn beginState(self: *@This()) Error!void {
             try self.action_handler.newState(self.allocator);
