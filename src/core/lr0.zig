@@ -489,6 +489,33 @@ pub fn reachableNtsAfterDot(ans: *std.DynamicBitSetUnmanaged, compact_items: Com
     }
 }
 
+/// The entry state's core set
+const entry_core_set: [1]CompactItems.Id = .{CompactItems.augmented_0};
+
+/// Holds owned array of core sets of each LR(0) state in an automaton.
+pub const StateCores = struct {
+    /// Mapping from state ID to core set. All core sets are sorted by `CompactItems.idSort`.
+    cores: std.ArrayList([]const CompactItems.Id),
+    /// All core sets are either static or owned by this arena. Its `child_allocator`
+    /// is used to allocate the array list.
+    arena: std.heap.ArenaAllocator,
+
+    pub fn init(allocator: std.mem.Allocator) @This() {
+        return .{ .cores = .empty, .arena = .init(allocator) };
+    }
+
+    pub fn deinit(self: *@This()) void {
+        self.cores.deinit(self.arena.child_allocator);
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    /// Get core item set (sorted) of a LR(0) state.
+    pub fn get(self: @This(), lr0_state: u32) []const CompactItems.Id {
+        return self.cores.items[lr0_state];
+    }
+};
+
 /// LR(0)/SLR parser generator *frontend*. In fact this function does not
 /// distinguish between LR(0) and SLR at all -- it is up to the `backend` to
 /// handle additional SLR logic. The frontend only gives the backend info on
@@ -537,27 +564,30 @@ pub fn lr0(
     comptime Backend: type,
     backend: *Backend,
     allocator: std.mem.Allocator,
+    /// Optionally retain the generated core set of each state
+    retained_cores: ?*StateCores,
     debug_dump_states: bool, // always disabled on freestanding target
 ) (Backend.Error || std.mem.Allocator.Error)!void {
-    // States are never removed from `states_map`, so use arena for allocating
-    // core item sets.
-    var arena: std.heap.ArenaAllocator = .init(allocator);
-    defer arena.deinit();
-    const arena_allocator = arena.allocator();
+    var cores: StateCores = .init(allocator);
+    defer {
+        if (retained_cores) |ptr| {
+            ptr.* = cores;
+        } else {
+            cores.deinit();
+        }
+    }
 
-    // Mapping from state label (0 indexed) to core set (borrowed items)
-    var states: std.ArrayList([]const CompactItems.Id) = .empty;
-    defer states.deinit(allocator);
+    // Mapping from state label (0 indexed) to core set (owned by `cores`)
+    const states = &cores.cores;
     // Mapping from core set to state label (borrowed keys)
     var states_map: std.HashMapUnmanaged([]const CompactItems.Id, u32, CompactItems.SetHashContext, std.hash_map.default_max_load_percentage) = .empty;
     defer states_map.deinit(allocator);
 
     // Add the initial state (augmented entry production) labelled 0
-    const entry_item: [1]CompactItems.Id = .{CompactItems.augmented_0};
-    try states_map.putNoClobber(allocator, &entry_item, 0);
-    try states.append(allocator, &entry_item);
+    try states_map.putNoClobber(allocator, &entry_core_set, 0);
+    try states.append(allocator, &entry_core_set);
 
-    try backend.beginTableGen(&symbol_spec, &productions, &compact_items, &states, allocator);
+    try backend.beginTableGen(&symbol_spec, &productions, &compact_items, states, allocator);
 
     // "Scratch pad" data structures: These are reset for every state, but they
     // are allocated once outside the state iteration loop.
@@ -669,8 +699,8 @@ pub fn lr0(
                 // Use `getOrPutAdapted` so we set the `key_ptr` ourself
                 const gop = try states_map.getOrPutAdapted(allocator, core, CompactItems.SetHashContext{});
                 if (!gop.found_existing) {
-                    // Duplicate only on new state
-                    const arena_core = try arena_allocator.dupe(CompactItems.Id, core);
+                    // Duplicate only on new state; remember `states` is owned by `cores`.
+                    const arena_core = try cores.arena.allocator().dupe(CompactItems.Id, core);
                     gop.key_ptr.* = arena_core;
                     gop.value_ptr.* = @intCast(states.items.len);
                     try states.append(allocator, arena_core);
