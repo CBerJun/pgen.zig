@@ -335,7 +335,7 @@ pub const CompactItems = struct {
         end: u32,
     };
 
-    /// Works on **sorted** `[]Id`.
+    /// Works on **sorted** `[]Id` (using `idSort`).
     pub const SetHashContext = struct {
         pub fn hash(_: @This(), x: []const Id) u64 {
             std.debug.assert(std.meta.hasUniqueRepresentation(Id));
@@ -404,6 +404,17 @@ pub const CompactItems = struct {
     pub fn advanceDot(self: @This(), id: Id) Id {
         std.debug.assert(self.info[id] == .midway);
         return id + 1;
+    }
+
+    /// Get the item with current item's dot pushed back one position to the left.
+    pub fn pushBackDot(self: @This(), id: Id) Id {
+        std.debug.assert(self.info[id - 1] == .midway);
+        return id - 1;
+    }
+
+    /// Get the symbol before dot in an item; asserts dot not at beginning.
+    pub fn symbolBeforeDot(self: @This(), id: Id) cfg.Symbol {
+        return self.info[self.pushBackDot(id)].midway;
     }
 
     /// Convert a (non-augmented) item into its compact ID.
@@ -477,48 +488,6 @@ pub fn reachableNtsAfterDot(ans: *std.DynamicBitSetUnmanaged, compact_items: Com
         }
     }
 }
-
-/// Describes neighbors of a state in DFA during generation of parse table.
-/// Mapping from a u32 (either nonterminal id or terminal id) to a list of
-/// core items in that neighbor state. See `lr0`.
-/// TODO: there's a better way to do it (sort once instead of hashmap)
-const DfaNeighborMap = struct {
-    mp: std.HashMapUnmanaged(u32, std.ArrayList(CompactItems.Id), std.hash_map.AutoContext(u32), std.hash_map.default_max_load_percentage),
-
-    pub const empty: @This() = .{ .mp = .empty };
-
-    pub fn free(self: *@This(), allocator: std.mem.Allocator) void {
-        var it = self.mp.valueIterator();
-        while (it.next()) |x| {
-            x.deinit(allocator);
-        }
-        self.mp.deinit(allocator);
-    }
-
-    /// Add an item to a neighbor state's core item set
-    pub fn addCoreItem(self: *@This(), allocator: std.mem.Allocator, key: u32, item: CompactItems.Id) std.mem.Allocator.Error!void {
-        const gop = try self.mp.getOrPut(allocator, key);
-        if (!gop.found_existing) {
-            gop.value_ptr.* = .empty;
-        }
-        try gop.value_ptr.append(allocator, item);
-    }
-
-    /// Called once after all calls to `addCoreItem`. I.e. as of this point,
-    /// the full adjacency list has been determined and all neighbor's core
-    /// sets are complete. This sorts the core sets so you can use them to
-    /// query a hash table.
-    ///
-    /// Sorting should be sufficient as there should not be duplicates in any
-    /// single neighbor's core item list. (Two identical rules will still be
-    /// given different production IDs)
-    pub fn finalize(self: @This()) void {
-        var it = self.mp.valueIterator();
-        while (it.next()) |core_items| {
-            std.mem.sortUnstable(CompactItems.Id, core_items.items, {}, CompactItems.idSort);
-        }
-    }
-};
 
 /// LR(0)/SLR parser generator *frontend*. In fact this function does not
 /// distinguish between LR(0) and SLR at all -- it is up to the `backend` to
@@ -594,6 +563,12 @@ pub fn lr0(
     // are allocated once outside the state iteration loop.
     var nts_after_dot = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.nonterminals.count);
     defer nts_after_dot.deinit(allocator);
+    // This contains incomplete core sets of neighboring states while we are
+    // still adding items into them. All neighboring items are appended into
+    // the same array list, since we can tell which neighbor it belongs to
+    // using the item before dot for each one. All items are distinct.
+    var neighbor_core_combined = try std.ArrayList(CompactItems.Id).initCapacity(allocator, compact_items.totalItems());
+    defer neighbor_core_combined.deinit(allocator);
 
     // The "work list" always consists of states labelled from `state` to
     // `total_state-1` (inclusive). For each state in work list, we find the
@@ -618,10 +593,7 @@ pub fn lr0(
             }
         }
 
-        var neighbor_shift: DfaNeighborMap = .empty;
-        defer neighbor_shift.free(allocator);
-        var neighbor_goto: DfaNeighborMap = .empty;
-        defer neighbor_goto.free(allocator);
+        neighbor_core_combined.clearRetainingCapacity();
 
         // Iterate through core set, which is a subset of closure
         var accept_on_eoi = false;
@@ -633,13 +605,7 @@ pub fn lr0(
             } else {
                 switch (compact_items.info[core_item]) {
                     .end => |production| try backend.reduce(production),
-                    .midway => |next_symbol| {
-                        const neighbor_item = compact_items.advanceDot(core_item);
-                        switch (next_symbol) {
-                            .terminal => |tid| try neighbor_shift.addCoreItem(allocator, tid, neighbor_item),
-                            .nonterminal => |nt| try neighbor_goto.addCoreItem(allocator, nt, neighbor_item),
-                        }
-                    },
+                    .midway => neighbor_core_combined.appendAssumeCapacity(compact_items.advanceDot(core_item)),
                 }
             }
         }
@@ -655,11 +621,7 @@ pub fn lr0(
                 if (rule.rhs.len == 0) {
                     try backend.reduce(rule.id);
                 } else {
-                    const neighbor_item = compact_items.idOf(rule.id, 1);
-                    switch (rule.rhs[0]) {
-                        .terminal => |tid| try neighbor_shift.addCoreItem(allocator, tid, neighbor_item),
-                        .nonterminal => |nt2| try neighbor_goto.addCoreItem(allocator, nt2, neighbor_item),
-                    }
+                    neighbor_core_combined.appendAssumeCapacity(compact_items.idOf(rule.id, 1));
                 }
             }
         }
@@ -668,36 +630,58 @@ pub fn lr0(
             try backend.acceptOnEoi();
         }
 
-        for (0..2) |pass| {
-            const neighbor = switch (pass) {
-                0 => &neighbor_shift,
-                1 => &neighbor_goto,
-                else => unreachable,
-            };
+        // Sort the entire `neighbor_core_combined` by the symbol before each
+        // item's dot. This groups all rules with the same prev symbol together
+        // and saves us from using a hashmap!
+        std.mem.sortUnstable(CompactItems.Id, neighbor_core_combined.items, compact_items, struct {
+            pub fn cmp(context: CompactItems, x: CompactItems.Id, y: CompactItems.Id) bool {
+                const a = context.symbolBeforeDot(x);
+                const b = context.symbolBeforeDot(y);
+                // Make terminals come first so shift calls are before goto
+                return switch (a) {
+                    .terminal => |t0| switch (b) {
+                        .terminal => |t1| t0 < t1,
+                        .nonterminal => true,
+                    },
+                    .nonterminal => |n0| switch (b) {
+                        .terminal => false,
+                        .nonterminal => |n1| n0 < n1,
+                    },
+                };
+            }
+        }.cmp);
 
-            neighbor.finalize();
-            var it = neighbor.mp.iterator();
-            while (it.next()) |entry| {
-                const core_items = entry.value_ptr.items;
-                // Use `getOrPutAdapted` so we set the `key_ptr` ourself
-                const gop = try states_map.getOrPutAdapted(allocator, core_items, CompactItems.SetHashContext{});
-                if (!gop.found_existing) {
-                    const arena_core_items = try arena_allocator.dupe(CompactItems.Id, core_items);
-                    gop.key_ptr.* = arena_core_items;
-                    gop.value_ptr.* = @intCast(states.items.len);
-                    try states.append(allocator, arena_core_items);
+        var i: usize = 0;
+        const N = neighbor_core_combined.items.len;
+        for (0..2) |pass| {
+            while (i < N) {
+                const symbol = compact_items.symbolBeforeDot(neighbor_core_combined.items[i]);
+                if (pass == 0 and symbol == .nonterminal) {
+                    break; // Done with shifts
                 }
-                const symbol = entry.key_ptr.*;
+                // Find the contiguous block belonging to the same state
+                var j = i + 1;
+                while (j < N and std.meta.eql(compact_items.symbolBeforeDot(neighbor_core_combined.items[j]), symbol)) {
+                    j += 1;
+                }
+                const core = neighbor_core_combined.items[i..j]; // Core set of this neighbor
+                std.mem.sortUnstable(CompactItems.Id, core, {}, CompactItems.idSort);
+                // Use `getOrPutAdapted` so we set the `key_ptr` ourself
+                const gop = try states_map.getOrPutAdapted(allocator, core, CompactItems.SetHashContext{});
+                if (!gop.found_existing) {
+                    // Duplicate only on new state
+                    const arena_core = try arena_allocator.dupe(CompactItems.Id, core);
+                    gop.key_ptr.* = arena_core;
+                    gop.value_ptr.* = @intCast(states.items.len);
+                    try states.append(allocator, arena_core);
+                }
                 const to_state = gop.value_ptr.*;
                 switch (pass) {
-                    0 => {
-                        try backend.shift(symbol, to_state);
-                    },
-                    1 => {
-                        try backend.goto(symbol, to_state);
-                    },
+                    0 => try backend.shift(symbol.terminal, to_state),
+                    1 => try backend.goto(symbol.nonterminal, to_state),
                     else => unreachable,
                 }
+                i = j;
             }
         }
     }
