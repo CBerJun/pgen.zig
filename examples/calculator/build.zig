@@ -24,6 +24,8 @@ pub fn build(b: *std.Build) void {
         \\    _ = allocator;
         \\}
     );
+    // We want to use `Parser.listAccepted` for diagnostic purpose:
+    run_pgen.addArg("-list-accepted");
     // This has implication in memory management of tokens:
     run_pgen.addArg("-cst-owns-token");
     run_pgen.addFileArg(b.path("src/grammar.txt"));

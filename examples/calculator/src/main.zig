@@ -33,16 +33,54 @@ pub fn main(init: std.process.Init) !u8 {
     var parser = try parser_mod.Parser.init(arena);
     defer parser.deinit(arena);
     while (try tokenizer.nextToken()) |token| {
-        // errdefer since the `parser` owns `token` once `.feed()` succeeds
+        // errdefer since the `parser` owns `token` once `.feedSafe()` succeeds
         // as we've specified `-cst-owns-token` in build.zig.
         errdefer token.deinit(arena);
-        // Demonstration of `Parser.accepts`; normally you won't need it just
-        // to do a regular parse.
-        if (!try parser.accepts(arena, token.tag)) {
-            try stdout_writer.print("Parse failed: unexpected token \"{s}\"\n", .{@tagName(token.tag)});
-            // The `feed` below will fail too.
-        }
-        try parser.feed(arena, token);
+        parser.feedSafe(arena, token) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            error.PgenParseError => {
+                // Print a diagnostic on parse failure
+                // Collect all accepted tags at the point of error and
+                // report that to the user; `feedSafe` guarantees rollback.
+                var accepted_tags: std.ArrayList(parser_mod.Token.Tag) = .empty;
+                defer accepted_tags.deinit(arena);
+                const Context = struct {
+                    list: *std.ArrayList(parser_mod.Token.Tag),
+                    allocator: std.mem.Allocator,
+                    oom: bool = false,
+                    pub fn callback(self: *@This(), tag: parser_mod.Token.Tag) bool {
+                        self.list.append(self.allocator, tag) catch {
+                            self.oom = true;
+                            return false; // stop the iteration
+                        };
+                        return true;
+                    }
+                };
+                var ctx: Context = .{ .list = &accepted_tags, .allocator = arena };
+                try parser.listAccepted(arena, &ctx, Context.callback);
+                if (ctx.oom) {
+                    return std.mem.Allocator.Error.OutOfMemory;
+                }
+
+                try stdout_writer.writeAll("Parse failed: expected ");
+                std.debug.assert(accepted_tags.items.len > 0);
+                if (accepted_tags.items.len == 1) {
+                    try stdout_writer.writeAll(tokenTagToString(accepted_tags.items[0]));
+                } else {
+                    for (0..accepted_tags.items.len - 2) |i| {
+                        try stdout_writer.writeAll(tokenTagToString(accepted_tags.items[i]));
+                        try stdout_writer.writeAll(", ");
+                    }
+                    try stdout_writer.writeAll(tokenTagToString(accepted_tags.items[accepted_tags.items.len - 2]));
+                    try stdout_writer.writeAll(" or ");
+                    try stdout_writer.writeAll(tokenTagToString(accepted_tags.items[accepted_tags.items.len - 1]));
+                }
+                try stdout_writer.writeAll(", found ");
+                try stdout_writer.writeAll(tokenTagToString(token.tag));
+                try stdout_writer.writeByte('\n');
+                return 1;
+            },
+        };
         if (token.tag == .@"$") {
             // The EOI token does not end up in the CST and needs to be freed
             // separately.
@@ -130,6 +168,21 @@ const Tokenizer = struct {
         };
     }
 };
+
+/// Convert a token tag to string to display to users
+fn tokenTagToString(tag: parser_mod.Token.Tag) [:0]const u8 {
+    return switch (tag.info()) {
+        .eoi => "end of file",
+        .named => switch (tag) {
+            .INTEGER => "integer",
+            else => unreachable,
+        },
+        .literal => |lit| switch (lit.suffix) {
+            // Return the symbol string itself
+            .@"." => lit.content,
+        },
+    };
+}
 
 // pgen.zig handles parsing, but you'll need to consume the parse result
 // yourself. In this app, the generated parse tree is consumed by this evaluator
