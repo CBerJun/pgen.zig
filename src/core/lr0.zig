@@ -456,7 +456,8 @@ pub const Item = struct {
 };
 
 /// Compute all nonterminals that can immediately appear after the dot in
-/// any given item in the `core_set`.
+/// any given item in the `core_set`. Store answer into `ans` (length must be
+/// the number of nonterminals in grammar).
 /// This essentially implicitly computes closure set of a core set of LR(0)
 /// items:
 ///   closure = core_set U {nt -> . rhs | all nt -> rhs, return.isSet(nt)}.
@@ -464,11 +465,8 @@ pub const Item = struct {
 /// to the set if there is an item of the form "Y -> beta . X gamma".
 /// Let `G` be `firstGraph(...)`. `tarjan` must be `G.tarjanScc(...)`.
 /// `first_reachability` must be `G.reachability(tarjan, ...)`.
-pub fn reachableNtsAfterDot(symbol_spec: sym.SymbolSpec, compact_items: CompactItems, tarjan: digraph.TarjanSccResult, first_reachability: digraph.ReachDpResult, core_set: []const CompactItems.Id, allocator: std.mem.Allocator) std.mem.Allocator.Error!std.DynamicBitSetUnmanaged {
-    // TODO: don't allocate: can be caller's responsibility
-    var ans: std.DynamicBitSetUnmanaged = try .initEmpty(allocator, symbol_spec.nonterminals.count);
-    errdefer ans.deinit(allocator);
-
+pub fn reachableNtsAfterDot(ans: *std.DynamicBitSetUnmanaged, compact_items: CompactItems, tarjan: digraph.TarjanSccResult, first_reachability: digraph.ReachDpResult, core_set: []const CompactItems.Id) void {
+    ans.unsetAll();
     for (core_set) |item| {
         switch (compact_items.info[item]) {
             .end => {},
@@ -478,8 +476,6 @@ pub fn reachableNtsAfterDot(symbol_spec: sym.SymbolSpec, compact_items: CompactI
             },
         }
     }
-
-    return ans;
 }
 
 /// Describes neighbors of a state in DFA during generation of parse table.
@@ -594,6 +590,11 @@ pub fn lr0(
 
     try backend.beginTableGen(&symbol_spec, &productions, &compact_items, &states, allocator);
 
+    // "Scratch pad" data structures: These are reset for every state, but they
+    // are allocated once outside the state iteration loop.
+    var nts_after_dot = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.nonterminals.count);
+    defer nts_after_dot.deinit(allocator);
+
     // The "work list" always consists of states labelled from `state` to
     // `total_state-1` (inclusive). For each state in work list, we find the
     // closure and explore its neighbor states, adding new states to the work
@@ -645,8 +646,7 @@ pub fn lr0(
 
         // Iterate through the rest of closure set, i.e. closure items that are
         // not in core set.
-        var nts_after_dot = try reachableNtsAfterDot(symbol_spec, compact_items, tarjan, first_reachability, core_set, allocator);
-        defer nts_after_dot.deinit(allocator);
+        reachableNtsAfterDot(&nts_after_dot, compact_items, tarjan, first_reachability, core_set);
         var nt_it = nts_after_dot.iterator(.{});
         while (nt_it.next()) |nt| {
             var it = productions.of(symbol_spec, @intCast(nt));
