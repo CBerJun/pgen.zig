@@ -324,7 +324,9 @@ pub const CompactItems = struct {
     /// Metadata required by LR algorithms on an item; they don't actually need
     /// the exact production ID and dot position :)
     info: []Info,
-    /// ID of item for that production with dot at 0. Length is num productions.
+    /// ID of item for that production with dot at 0. Length is "num productions
+    /// (excluding the augmented production) + 1". The last item is `totalItems()`
+    /// for ease of use.
     base: []Id,
 
     pub const Info = union(enum) {
@@ -367,7 +369,7 @@ pub const CompactItems = struct {
         // Allocate and populate
         var info = try allocator.alloc(Info, n);
         errdefer allocator.free(info);
-        var base = try allocator.alloc(Id, productions.count);
+        var base = try allocator.alloc(Id, productions.count + 1);
         errdefer allocator.free(base);
         info[0] = .{ .midway = .{ .nonterminal = symbol_spec.nonterminals.entry } };
         info[1] = .{ .end = undefined };
@@ -382,6 +384,7 @@ pub const CompactItems = struct {
             info[n] = .{ .end = @intCast(prod_id) };
             n += 1;
         }
+        base[productions.count] = n;
         return .{
             .allocator = allocator,
             .info = info,
@@ -398,6 +401,11 @@ pub const CompactItems = struct {
     /// Total number of possible LR(0) items for this grammar
     pub fn totalItems(self: @This()) usize {
         return self.info.len;
+    }
+
+    /// Total number of productions (excluding augmented)
+    pub fn totalProductions(self: @This()) u32 {
+        return @intCast(self.base.len - 1);
     }
 
     /// Get the item with current item's dot advanced one position to the right.
@@ -420,6 +428,12 @@ pub const CompactItems = struct {
     /// Convert a (non-augmented) item into its compact ID.
     pub fn idOf(self: @This(), production: u32, dot: u32) Id {
         return self.base[production] + dot;
+    }
+
+    /// Return `idOf(production, <length of RHS of this production>)`.
+    pub fn idOfLast(self: @This(), production: u32) Id {
+        // Relies on the extra item at the end of `base`.
+        return self.base[production + 1] - 1;
     }
 
     /// This takes logarithmic time to the number of productions.

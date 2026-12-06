@@ -11,3 +11,4 @@ pub const lr0 = @import("./lr0.zig");
 pub const diagnostic = @import("./diagnostic.zig");
 pub const ast2cfg = @import("./ast2cfg.zig");
 pub const conflict_resolver = @import("./conflict_resolver.zig");
+pub const lr1 = @import("./lr1.zig");
