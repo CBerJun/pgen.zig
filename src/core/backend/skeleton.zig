@@ -512,7 +512,7 @@ pub const ParserSkeleton = struct {
                 \\        allocator: std.mem.Allocator,
                 \\        oom: bool = false,
                 \\
-                \\        pub fn callback_(ctx: *@This(), terminal: u32) bool {
+                \\        pub fn callback_(ctx: *@This(), terminal: Token.TagSize) bool {
                 \\            const tag: Token.Tag = @enumFromInt(terminal);
                 \\            if (ctx.parser.accepts(ctx.allocator, tag) catch {
                 \\                ctx.oom = true;
@@ -602,20 +602,18 @@ pub const ParserSkeleton = struct {
     /// for `state` that are non-reject. Only implement if this method returns
     /// true.
     pub fn implementListNonRejectTerminals(self: *@This()) std.Io.Writer.Error!bool {
-        // TODO: not u32! use Token.TagSize
         if (!self.config.list_accepted)
             return false;
         try self.z.writeNewline();
-        try self.z.writeLine("fn listNonRejectTerminals(state: StateSize, context: anytype, callback: *const fn (@TypeOf(context), u32) bool) void {");
+        try self.z.writeLine("fn listNonRejectTerminals(state: StateSize, context: anytype, callback: *const fn (@TypeOf(context), Token.TagSize) bool) void {");
         self.z.indent();
         return true;
     }
 
     /// Implementation of `Parser.listNonRejectTerminals` using a lookup table
-    /// `[_][]const u32` (if not `nullable`) or `[_]?[]const u32`
+    /// `[_][]const Token.TagSize` (if not `nullable`) or `[_]?[]const Token.TagSize`
     /// (if `nullable`). `null` means ALL terminals are not rejected. Store
     /// your table in in local variable `lookup`.
-    /// TODO: not u32! use Token.TagSize
     pub fn listNonRejectTerminalsByLookup(self: *@This(), nullable: bool) std.Io.Writer.Error!void {
         if (nullable) {
             try self.z.writeLine("if (lookup[state]) |slice| {");
@@ -635,7 +633,7 @@ pub const ParserSkeleton = struct {
             try self.z.writeLines(
                 \\} else {
                 \\    for (0..std.meta.fields(Token.Tag).len) |terminal| {
-                \\        if (!callback(context, terminal)) {
+                \\        if (!callback(context, @as(Token.TagSize, @intCast(terminal)))) {
                 \\            break;
                 \\        }
                 \\    }

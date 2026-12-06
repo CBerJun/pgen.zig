@@ -237,13 +237,13 @@ const Lr0ActionTablePackerBackend = struct {
 
 fn lr0ActionTableToListNonRejectTerminals(skeleton: *ParserSkeleton, actions: []Lr0ActionRow) std.Io.Writer.Error!void {
     try skeleton.z.writeIndent();
-    try skeleton.z.out.writeAll("const lookup = [_]?[]const u32{");
+    try skeleton.z.out.writeAll("const lookup = [_]?[]const Token.TagSize{");
     for (actions) |row| {
         switch (row) {
             .reject => try skeleton.z.out.writeAll("&.{}"),
             .reduce => try skeleton.z.out.writeAll("null"),
             .shift => |shifts| {
-                try skeleton.z.out.writeAll("&[_]u32{");
+                try skeleton.z.out.writeAll("&[_]Token.TagSize{");
                 for (shifts.items) |shift| {
                     try skeleton.z.out.print("{},", .{shift.terminal});
                 }

@@ -286,11 +286,11 @@ const ActionPackerBackend = struct {
 
 fn actionTableToListNonRejectTerminals(skeleton: *ParserSkeleton, actions: []ActionRow) std.Io.Writer.Error!void {
     try skeleton.z.writeIndent();
-    try skeleton.z.out.writeAll("const lookup = [_]?[]const u32{");
+    try skeleton.z.out.writeAll("const lookup = [_]?[]const Token.TagSize{");
     for (actions) |row| {
         if (row.opt_reduce == ActionRow.reject) {
             // No default action => only shifts work
-            try skeleton.z.out.writeAll("&[_]u32{");
+            try skeleton.z.out.writeAll("&[_]Token.TagSize{");
             for (row.shifts.items) |shift| {
                 try skeleton.z.out.print("{},", .{shift.terminal});
             }

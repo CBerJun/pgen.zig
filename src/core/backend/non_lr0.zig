@@ -314,9 +314,9 @@ fn ActionTablePackerBackend(comptime StateId_: type) type {
 
 pub fn actionTableToListNonRejectTerminals(comptime StateId: type, skeleton: *ParserSkeleton, actions: []ActionRow(StateId)) std.Io.Writer.Error!void {
     try skeleton.z.writeIndent();
-    try skeleton.z.out.writeAll("const lookup = [_][]const u32{");
+    try skeleton.z.out.writeAll("const lookup = [_][]const Token.TagSize{");
     for (actions) |row| {
-        try skeleton.z.out.writeAll("&[_]u32{");
+        try skeleton.z.out.writeAll("&[_]Token.TagSize{");
         for (row.shifts.items) |shift| {
             try skeleton.z.out.print("{},", .{shift.terminal});
         }
