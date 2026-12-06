@@ -566,7 +566,8 @@ pub fn lr0(
     allocator: std.mem.Allocator,
     /// Optionally retain the generated core set of each state
     retained_cores: ?*StateCores,
-    debug_dump_states: bool, // always disabled on freestanding target
+    /// Always disabled on freestanding target
+    debug_dump_states: bool,
 ) (Backend.Error || std.mem.Allocator.Error)!void {
     var cores: StateCores = .init(allocator);
     defer {
@@ -579,7 +580,7 @@ pub fn lr0(
 
     // Mapping from state label (0 indexed) to core set (owned by `cores`)
     const states = &cores.cores;
-    // Mapping from core set to state label (borrowed keys)
+    // Mapping from core set to state label (keys borrowed from `states`)
     var states_map: std.HashMapUnmanaged([]const CompactItems.Id, u32, CompactItems.SetHashContext, std.hash_map.default_max_load_percentage) = .empty;
     defer states_map.deinit(allocator);
 
@@ -718,6 +719,115 @@ pub fn lr0(
 
     try backend.endTableGen();
 }
+
+/// LR(0) automaton exposing core sets of each state and the outgoing edges
+/// from each state. Not used by LR(0)/SLR itself but needed by e.g. LR(1).
+/// The result only makes sense under a specific grammar and `CompactItems`.
+pub const Automaton = struct {
+    /// Core of each state, owned
+    cores: StateCores,
+    /// Adjacency list, items owned by `arena`, list owned by `arena.child_allocator`.
+    /// Edges with terminal as `symbol` are all at the front.
+    succ: std.ArrayList([]const Edge),
+    arena: std.heap.ArenaAllocator,
+
+    pub const Edge = struct {
+        /// Follow this edge if encountered this symbol; if EOI, then `state`
+        /// is undefined and means we should accept and stop the automaton.
+        symbol: cfg.Symbol,
+        /// The neighbor state. Undefined if `symbol` is EOI.
+        state: u32,
+    };
+
+    pub fn deinit(self: *@This()) void {
+        self.succ.deinit(self.arena.child_allocator);
+        self.arena.deinit();
+        self.cores.deinit();
+        self.* = undefined;
+    }
+
+    /// See `fromCfg`. LR(0) backend used to build the automaton.
+    const Backend = struct {
+        automaton: *Automaton,
+        /// If we've started the first state.
+        started_first_state: bool,
+        /// Current row's successors
+        current_succ: std.ArrayList(Edge),
+        /// EOI terminal ID
+        eoi: u32,
+
+        pub fn init(automaton: *Automaton) @This() {
+            return .{ .automaton = automaton, .started_first_state = false, .current_succ = .empty, .eoi = undefined };
+        }
+        pub fn deinit(self: *@This()) void {
+            self.current_succ.deinit(self.allocator());
+            self.* = undefined;
+        }
+
+        pub const Error = error{};
+        fn allocator(self: @This()) std.mem.Allocator {
+            return self.automaton.arena.child_allocator;
+        }
+        pub fn beginTableGen(self: *@This(), symbol_spec: *const sym.SymbolSpec, _: *const cfg.CfgProductions, _: *const CompactItems, _: *const std.ArrayList([]const CompactItems.Id), _: std.mem.Allocator) Error!void {
+            self.eoi = symbol_spec.terminals.eoi;
+        }
+        fn potentialEndOfPreviousRow(self: *@This()) std.mem.Allocator.Error!void {
+            if (!self.started_first_state) {
+                @branchHint(.unlikely);
+                self.started_first_state = true;
+                return;
+            }
+            const gpa = self.allocator();
+            const slice = try self.automaton.arena.allocator().dupe(Edge, self.current_succ.items);
+            try self.automaton.succ.append(gpa, slice);
+            self.current_succ.clearRetainingCapacity();
+        }
+        pub fn beginState(self: *@This()) std.mem.Allocator.Error!void {
+            try self.potentialEndOfPreviousRow();
+        }
+        pub fn acceptOnEoi(self: *@This()) std.mem.Allocator.Error!void {
+            try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = self.eoi }, .state = undefined });
+        }
+        pub fn reduce(_: @This(), _: u32) Error!void {}
+        pub fn goto(self: *@This(), nt: u32, state: u32) std.mem.Allocator.Error!void {
+            try self.current_succ.append(self.allocator(), .{ .symbol = .{ .nonterminal = nt }, .state = state });
+        }
+        pub fn shift(self: *@This(), terminal: u32, state: u32) std.mem.Allocator.Error!void {
+            try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = terminal }, .state = state });
+        }
+        pub fn endTableGen(self: *@This()) std.mem.Allocator.Error!void {
+            try self.potentialEndOfPreviousRow();
+        }
+    };
+
+    /// Build the automaton from a CFG.
+    pub fn fromCfg(
+        symbol_spec: sym.SymbolSpec,
+        productions: cfg.CfgProductions,
+        compact_items: CompactItems,
+        tarjan: digraph.TarjanSccResult,
+        first_reachability: digraph.ReachDpResult,
+        allocator: std.mem.Allocator,
+    ) std.mem.Allocator.Error!@This() {
+        var self: @This() = .{ .cores = undefined, .succ = .empty, .arena = .init(allocator) };
+        errdefer self.deinit();
+        var backend: Backend = .init(&self);
+        defer backend.deinit();
+        try lr0(
+            symbol_spec,
+            productions,
+            compact_items,
+            tarjan,
+            first_reachability,
+            Backend,
+            &backend,
+            allocator,
+            &self.cores,
+            false,
+        );
+        return self;
+    }
+};
 
 /// Convenient data structure manager.
 pub const DataStructures = struct {
