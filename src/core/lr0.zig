@@ -506,27 +506,40 @@ pub fn reachableNtsAfterDot(ans: *std.DynamicBitSetUnmanaged, compact_items: Com
 /// The entry state's core set
 const entry_core_set: [1]CompactItems.Id = .{CompactItems.augmented_0};
 
-/// Holds owned array of core sets of each LR(0) state in an automaton.
-pub const StateCores = struct {
+/// Holds two-way mapping between core sets and LR(0) states in an automaton.
+pub const InternedStates = struct {
+    // TODO: Use a named Id type, not u32
     /// Mapping from state ID to core set. All core sets are sorted by `CompactItems.idSort`.
     cores: std.ArrayList([]const CompactItems.Id),
+    /// Reverse lookup of `cores`. Cores are sorted.
+    core_to_id: std.HashMapUnmanaged([]const CompactItems.Id, u32, CompactItems.SetHashContext, std.hash_map.default_max_load_percentage),
     /// All core sets are either static or owned by this arena. Its `child_allocator`
     /// is used to allocate the array list.
     arena: std.heap.ArenaAllocator,
 
     pub fn init(allocator: std.mem.Allocator) @This() {
-        return .{ .cores = .empty, .arena = .init(allocator) };
+        return .{ .cores = .empty, .core_to_id = .empty, .arena = .init(allocator) };
     }
 
     pub fn deinit(self: *@This()) void {
-        self.cores.deinit(self.arena.child_allocator);
+        self.cores.deinit(self.getAllocator());
+        self.core_to_id.deinit(self.getAllocator());
         self.arena.deinit();
         self.* = undefined;
     }
 
+    pub fn getAllocator(self: @This()) std.mem.Allocator {
+        return self.arena.child_allocator;
+    }
+
     /// Get core item set (sorted) of a LR(0) state.
-    pub fn get(self: @This(), lr0_state: u32) []const CompactItems.Id {
+    pub fn coreOf(self: @This(), lr0_state: u32) []const CompactItems.Id {
         return self.cores.items[lr0_state];
+    }
+
+    /// Get state ID from (sorted) core item set.
+    pub fn idOf(self: @This(), core: []const CompactItems.Id) u32 {
+        return self.core_to_id.get(core).?;
     }
 };
 
@@ -579,11 +592,11 @@ pub fn lr0(
     backend: *Backend,
     allocator: std.mem.Allocator,
     /// Optionally retain the generated core set of each state
-    retained_cores: ?*StateCores,
+    retained_cores: ?*InternedStates,
     /// Always disabled on freestanding target
     debug_dump_states: bool,
 ) (Backend.Error || std.mem.Allocator.Error)!void {
-    var cores: StateCores = .init(allocator);
+    var cores: InternedStates = .init(allocator);
     defer {
         if (retained_cores) |ptr| {
             ptr.* = cores;
@@ -594,9 +607,8 @@ pub fn lr0(
 
     // Mapping from state label (0 indexed) to core set (owned by `cores`)
     const states = &cores.cores;
-    // Mapping from core set to state label (keys borrowed from `states`)
-    var states_map: std.HashMapUnmanaged([]const CompactItems.Id, u32, CompactItems.SetHashContext, std.hash_map.default_max_load_percentage) = .empty;
-    defer states_map.deinit(allocator);
+    // Mapping from core set to state label (owned by `cores`)
+    const states_map = &cores.core_to_id;
 
     // Add the initial state (augmented entry production) labelled 0
     try states_map.putNoClobber(allocator, &entry_core_set, 0);
@@ -739,7 +751,7 @@ pub fn lr0(
 /// The result only makes sense under a specific grammar and `CompactItems`.
 pub const Automaton = struct {
     /// Core of each state, owned
-    cores: StateCores,
+    cores: InternedStates,
     /// Adjacency list, items owned by `arena`, list owned by `arena.child_allocator`.
     /// Edges with terminal as `symbol` are all at the front.
     succ: std.ArrayList([]const Edge),

@@ -29,5 +29,6 @@
         "inited",
         "irreflexive",
         "vtable",
+        "memcmp",
     ]
 }
