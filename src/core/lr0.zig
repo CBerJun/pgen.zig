@@ -459,7 +459,8 @@ pub const Item = struct {
     /// the augmented production "S' -> S $" if equal to `augmented_production`.
     production: u32,
     /// Dot position (before i-th symbol of rhs, or at the end if i = rhs.len)
-    /// TODO: maybe usize?
+    /// RHS length is also limited by the maximum number of items allowed
+    /// (`CompactItems.Id`).
     dot: u32,
 
     pub const augmented_production = std.math.maxInt(u32);
