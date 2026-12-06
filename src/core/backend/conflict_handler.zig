@@ -5,10 +5,10 @@ const lr0_core = @import("../lr0.zig");
 const conflict_resolver = @import("../conflict_resolver.zig");
 const cfg = @import("../cfg.zig");
 
-/// Common logic for backends to resolve/report conflicts. This does not
+/// Common logic for LR(0) backends to resolve/report conflicts. This does not
 /// implement a backend: it is intended to be used by other backends as a wrapper
 /// for the `ConflictResolver` interface. `ConflictResolver` may be void.
-pub fn ConflictHandler(comptime ConflictResolver: type) type {
+pub fn Lr0ConflictHandler(comptime ConflictResolver: type) type {
     return struct {
         /// Used to allocate the report
         allocator: std.mem.Allocator,
@@ -21,7 +21,7 @@ pub fn ConflictHandler(comptime ConflictResolver: type) type {
         /// If there is a conflict, it will be logged to here.
         conflict_report: ?common.ReportedConflict(lr0_core.Item) = null,
         /// How many times `beginState` has been called
-        state_counter: u32 = 0,
+        state_counter: lr0_core.InternedStates.Id = 0,
 
         pub fn deinit(self: *@This()) void {
             if (self.conflict_report) |*cr|
@@ -54,19 +54,19 @@ pub fn ConflictHandler(comptime ConflictResolver: type) type {
             return error.LrConflict;
         }
 
-        pub fn onShiftReduce(self: *@This(), terminal: u32, new_state: u32, reduce: u32) ResolutionError!conflict_resolver.ShiftReduceDecision {
+        pub fn onShiftReduce(self: *@This(), terminal: u32, reduce: u32) ResolutionError!conflict_resolver.ShiftReduceDecision {
             if (ConflictResolver != void) {
                 if (try self.conflict_resolver.resolveShiftReduce(terminal, self.productions.lhs[reduce])) |decision| {
                     return decision;
                 }
             }
             // Unresolved conflict
-            try self.report(.{ .shift = new_state }, .{ .reduce = reduce }, terminal);
+            try self.report(.shift, .{ .reduce = reduce }, terminal);
             return error.LrConflict;
         }
 
         /// Report and store an *unresolved* conflict *at current state*.
-        pub fn report(self: *@This(), action1: common.Action, action2: common.Action, lookahead: ?u32) std.mem.Allocator.Error!void {
+        pub fn report(self: *@This(), action1: common.ReportedAction, action2: common.ReportedAction, lookahead: ?u32) std.mem.Allocator.Error!void {
             std.debug.assert(self.conflict_report == null);
             const core = self.states.?.items[self.state_counter - 1];
             const materialized_core = try self.allocator.alloc(lr0_core.Item, core.len);

@@ -5,7 +5,7 @@ const std = @import("std");
 const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
 const common = @import("./common.zig");
 const Packer = @import("./packer.zig").Packer;
-const ConflictHandler = @import("./conflict_handler.zig").ConflictHandler;
+const Lr0ConflictHandler = @import("./conflict_handler.zig").Lr0ConflictHandler;
 const lr0 = @import("../lr0.zig");
 const cfg = @import("../cfg.zig");
 const sym = @import("../sym.zig");
@@ -18,13 +18,7 @@ pub const Lr0ActionRow = union(enum) {
     /// Always reduce using this production
     reduce: u32,
     /// Shift/Accept based on (indexed by) upcoming terminal, or reject.
-    shift: std.ArrayList(struct {
-        /// Terminal needed to see
-        terminal: u32,
-        /// New state to transition to, or undefined if `terminal` is End of
-        /// Input (accepting)
-        new_state: u32,
-    }),
+    shift: std.ArrayList(common.ShiftCell(lr0.InternedStates.Id)),
 
     pub fn free(self: *@This(), allocator: std.mem.Allocator) void {
         switch (self.*) {
@@ -49,7 +43,7 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
         /// ACTION[state][terminal]
         action_table: std.ArrayList(Lr0ActionRow) = .empty,
         goto_handler: GotoHandler,
-        conflict_handler: ConflictHandler(void) = undefined,
+        conflict_handler: Lr0ConflictHandler(void) = undefined,
         /// Packing preference for ACTION table
         action_packing: common.PackingTag,
 
@@ -102,10 +96,10 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
                 },
             }
         }
-        pub fn goto(self: *@This(), nt: u32, state: u32) Error!void {
+        pub fn goto(self: *@This(), nt: u32, state: lr0.InternedStates.Id) Error!void {
             try self.goto_handler.goto(self.allocator, nt, state);
         }
-        pub fn shift(self: *@This(), terminal: u32, state: u32) Error!void {
+        pub fn shift(self: *@This(), terminal: u32, state: lr0.InternedStates.Id) Error!void {
             const row = &self.action_table.items[self.action_table.items.len - 1];
             switch (row.*) {
                 .reject => {
@@ -113,7 +107,7 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
                 },
                 .shift => {},
                 .reduce => |reduce_by| {
-                    const outcome = self.conflict_handler.onShiftReduce(terminal, state, reduce_by);
+                    const outcome = self.conflict_handler.onShiftReduce(terminal, reduce_by);
                     std.debug.assert(outcome == error.LrConflict);
                     return error.LrConflict;
                 },
@@ -133,8 +127,7 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
                 try self.skeleton.endMethod();
             }
             try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
-            const num_states: u32 = @intCast(self.conflict_handler.state_counter);
-            try self.skeleton.writeEpilog(num_states);
+            try self.skeleton.writeEpilog(self.conflict_handler.state_counter);
         }
     };
 }
@@ -143,7 +136,7 @@ fn lr0ActionTableToActionMethodSwitch(skeleton: *ParserSkeleton, symbol_spec: *c
     try skeleton.implementAction();
     try skeleton.z.writeLine("return switch (state) {");
     skeleton.z.indent(); // outer switch
-    const num_states: u32 = @intCast(actions.len);
+    const num_states: lr0.InternedStates.Id = @intCast(actions.len);
     const state_bits = skeleton.stateBits(num_states);
     const tag_bits = skeleton.tagBackingIntBits(symbol_spec);
     for (actions, 0..) |action_row, state| {
@@ -199,6 +192,8 @@ const Lr0ActionTablePackerBackend = struct {
     /// EOI terminal ID
     eoi: u32,
 
+    pub const StateId = lr0.InternedStates.Id;
+
     pub const ExceptionIterator = struct {
         row: *const Lr0ActionRow,
         /// `eoi` from the owner
@@ -222,20 +217,20 @@ const Lr0ActionTablePackerBackend = struct {
         }
     };
 
-    pub fn numStates(self: @This()) u32 {
+    pub fn numStates(self: @This()) lr0.InternedStates.Id {
         return @intCast(self.actions.len);
     }
 
     pub const QueryError = error{};
 
-    pub fn rowDefault(self: *@This(), state: u32) QueryError!Packer(Lr0ActionTablePackerBackend).CompactAction {
+    pub fn rowDefault(self: *@This(), state: lr0.InternedStates.Id) QueryError!Packer(Lr0ActionTablePackerBackend).CompactAction {
         return switch (self.actions[state]) {
             .reduce => |production| .{ .reduce = production },
             .reject, .shift => .reject,
         };
     }
 
-    pub fn rowExceptions(self: *@This(), state: u32) QueryError!ExceptionIterator {
+    pub fn rowExceptions(self: *@This(), state: lr0.InternedStates.Id) QueryError!ExceptionIterator {
         return .{ .row = &self.actions[state], .eoi = self.eoi };
     }
 };

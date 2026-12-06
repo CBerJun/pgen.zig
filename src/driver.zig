@@ -221,7 +221,8 @@ pub const Driver = struct {
     ) Error!void {
         const cr_passed = if (has_cr) conflict_resolver.? else {};
         const ConflictResolver = @TypeOf(cr_passed);
-        const goto_handler = if (packing == .@"packed") pgen_core.backend.PackerGotoHandler{} else pgen_core.backend.SwitchGotoHandler{};
+        const StateId = pgen_core.lr0.InternedStates.Id;
+        const goto_handler = if (packing == .@"packed") pgen_core.backend.PackerGotoHandler(StateId){} else pgen_core.backend.SwitchGotoHandler(StateId){};
         const GotoHandler = @TypeOf(goto_handler);
         var backend = if (algo == .lr0) pgen_core.backend.Lr0Backend(ConflictResolver, GotoHandler){
             .skeleton = parser_skeleton,

@@ -1,163 +1,165 @@
 //! Shared ACTION table code emission logic for non-LR(0) algorithms.
 const std = @import("std");
 
-const ConflictHandler = @import("./conflict_handler.zig").ConflictHandler;
+const Lr0ConflictHandler = @import("./conflict_handler.zig").Lr0ConflictHandler;
 const common = @import("./common.zig");
 const non_lr0 = @import("./non_lr0.zig");
 const sym = @import("../sym.zig");
 
 /// Specialized `ActionHandler(void)`.
-const ActionHandlerNoConflict = struct {
-    symbol_spec: *const sym.SymbolSpec,
-    /// Borrowed
-    conflict_handler: *ConflictHandler(void),
+fn ActionHandlerNoConflict(comptime StateId: type) type {
+    return struct {
+        symbol_spec: *const sym.SymbolSpec,
+        /// Borrowed
+        conflict_handler: *Lr0ConflictHandler(void),
 
-    // --- Internal
-    /// ACTION[state][terminal]
-    action_table: std.ArrayList(non_lr0.ActionRow),
-    /// Current ACTION row we're building, null if none exists
-    current_row: BuildingActionRow,
-    /// If we've started the first ACTION row.
-    started_first_row: bool,
+        // --- Internal
+        /// ACTION[state][terminal]
+        action_table: std.ArrayList(non_lr0.ActionRow(StateId)),
+        /// Current ACTION row we're building, null if none exists
+        current_row: BuildingActionRow,
+        /// If we've started the first ACTION row.
+        started_first_row: bool,
 
-    /// A row in an ACTION table that is *being built*.
-    const BuildingActionRow = struct {
-        /// Length is number of terminals; records if each terminal has a
-        /// corresponding action. For conflict detection.
-        occupied: std.DynamicBitSetUnmanaged,
-        /// The actual action row.
-        row: ?non_lr0.ActionRow,
+        /// A row in an ACTION table that is *being built*.
+        const BuildingActionRow = struct {
+            /// Length is number of terminals; records if each terminal has a
+            /// corresponding action. For conflict detection.
+            occupied: std.DynamicBitSetUnmanaged,
+            /// The actual action row.
+            row: ?non_lr0.ActionRow(StateId),
 
-        pub fn init(allocator: std.mem.Allocator, num_terminals: u32) std.mem.Allocator.Error!@This() {
-            const occupied = try std.DynamicBitSetUnmanaged.initEmpty(allocator, num_terminals);
-            errdefer occupied.deinit(allocator);
+            pub fn init(allocator: std.mem.Allocator, num_terminals: u32) std.mem.Allocator.Error!@This() {
+                const occupied = try std.DynamicBitSetUnmanaged.initEmpty(allocator, num_terminals);
+                errdefer occupied.deinit(allocator);
+                return .{
+                    .occupied = occupied,
+                    .row = null,
+                };
+            }
+
+            pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+                defer self.* = undefined;
+                self.occupied.deinit(allocator);
+                if (self.row) |row| {
+                    var row_ = row;
+                    row_.deinit(allocator);
+                }
+            }
+
+            /// Start a building row.
+            pub fn beginRow(self: *@This()) void {
+                self.occupied.unsetAll();
+                self.row = .empty;
+            }
+
+            /// End the current building row, returning the resulting row (ownership
+            /// is transferred).
+            pub fn endRow(self: *@This()) non_lr0.ActionRow(StateId) {
+                defer self.row = null;
+                return self.row.?;
+            }
+        };
+
+        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *Lr0ConflictHandler(void)) std.mem.Allocator.Error!@This() {
+            const building_row = try BuildingActionRow.init(allocator, symbol_spec.terminals.count);
+            errdefer building_row.deinit(allocator);
             return .{
-                .occupied = occupied,
-                .row = null,
+                .symbol_spec = symbol_spec,
+                .conflict_handler = conflict_handler,
+                .action_table = .empty,
+                .current_row = building_row,
+                .started_first_row = false,
             };
         }
 
-        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
-            defer self.* = undefined;
-            self.occupied.deinit(allocator);
-            if (self.row) |row| {
-                var row_ = row;
-                row_.deinit(allocator);
+        pub fn free(self: *@This(), allocator: std.mem.Allocator) void {
+            for (self.action_table.items) |*row| {
+                row.deinit(allocator);
+            }
+            self.action_table.deinit(allocator);
+            self.current_row.deinit(allocator);
+        }
+
+        pub const ActionError = error{LrConflict} || std.mem.Allocator.Error;
+
+        fn potentialEndOfPreviousRow(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
+            if (self.started_first_row) {
+                @branchHint(.likely);
+                try self.action_table.append(allocator, self.current_row.endRow());
+            } else {
+                self.started_first_row = true;
             }
         }
-
-        /// Start a building row.
-        pub fn beginRow(self: *@This()) void {
-            self.occupied.unsetAll();
-            self.row = .empty;
+        pub fn newState(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
+            try self.potentialEndOfPreviousRow(allocator);
+            self.current_row.beginRow();
         }
-
-        /// End the current building row, returning the resulting row (ownership
-        /// is transferred).
-        pub fn endRow(self: *@This()) non_lr0.ActionRow {
-            defer self.row = null;
-            return self.row.?;
-        }
-    };
-
-    pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *ConflictHandler(void)) std.mem.Allocator.Error!@This() {
-        const building_row = try BuildingActionRow.init(allocator, symbol_spec.terminals.count);
-        errdefer building_row.deinit(allocator);
-        return .{
-            .symbol_spec = symbol_spec,
-            .conflict_handler = conflict_handler,
-            .action_table = .empty,
-            .current_row = building_row,
-            .started_first_row = false,
-        };
-    }
-
-    pub fn free(self: *@This(), allocator: std.mem.Allocator) void {
-        for (self.action_table.items) |*row| {
-            row.deinit(allocator);
-        }
-        self.action_table.deinit(allocator);
-        self.current_row.deinit(allocator);
-    }
-
-    pub const ActionError = error{LrConflict} || std.mem.Allocator.Error;
-
-    fn potentialEndOfPreviousRow(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-        if (self.started_first_row) {
-            @branchHint(.likely);
-            try self.action_table.append(allocator, self.current_row.endRow());
-        } else {
-            self.started_first_row = true;
-        }
-    }
-    pub fn newState(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-        try self.potentialEndOfPreviousRow(allocator);
-        self.current_row.beginRow();
-    }
-    pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: u32) ActionError!void {
-        if (self.current_row.occupied.isSet(terminal)) {
-            // We have to find the reduce rule that is in conflict
-            const reduce = self.current_row.row.?.searchForReduce(terminal).?;
-            const outcome = self.conflict_handler.onShiftReduce(terminal, new_state, reduce);
-            std.debug.assert(outcome == error.LrConflict);
-            return error.LrConflict;
-        }
-        self.current_row.occupied.set(terminal);
-        try self.current_row.row.?.shifts.append(allocator, .{ .terminal = terminal, .state = new_state });
-    }
-    pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: u32) ActionError!void {
-        { // Conflict detection
-            var row_copy = try self.current_row.occupied.clone(allocator);
-            defer row_copy.deinit(allocator);
-            row_copy.setIntersection(terminals);
-            // If conflict, find one example lookahead to report on
-            if (row_copy.findFirstSet()) |terminal| {
-                // Must be a reduce-reduce conflict since all shift calls come
-                // after the reduce call.
-                const other_reduce = self.current_row.row.?.searchForReduce(@intCast(terminal)).?;
-                const outcome = self.conflict_handler.onReduceReduce(production, other_reduce, @intCast(terminal));
+        pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: StateId) ActionError!void {
+            if (self.current_row.occupied.isSet(terminal)) {
+                // We have to find the reduce rule that is in conflict
+                const reduce = self.current_row.row.?.searchForReduce(terminal).?;
+                const outcome = self.conflict_handler.onShiftReduce(terminal, reduce);
                 std.debug.assert(outcome == error.LrConflict);
                 return error.LrConflict;
             }
+            self.current_row.occupied.set(terminal);
+            try self.current_row.row.?.shifts.append(allocator, .{ .terminal = terminal, .new_state = new_state });
         }
-        const n_lookaheads = terminals.count();
-        var lookaheads = try allocator.alloc(u32, n_lookaheads);
-        errdefer allocator.free(lookaheads);
-        var it = terminals.iterator(.{});
-        var i: u32 = 0;
-        while (it.next()) |terminal| {
-            lookaheads[i] = @intCast(terminal);
-            i += 1;
+        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: u32) ActionError!void {
+            { // Conflict detection
+                var row_copy = try self.current_row.occupied.clone(allocator);
+                defer row_copy.deinit(allocator);
+                row_copy.setIntersection(terminals);
+                // If conflict, find one example lookahead to report on
+                if (row_copy.findFirstSet()) |terminal| {
+                    // Must be a reduce-reduce conflict since all shift calls come
+                    // after the reduce call.
+                    const other_reduce = self.current_row.row.?.searchForReduce(@intCast(terminal)).?;
+                    const outcome = self.conflict_handler.onReduceReduce(production, other_reduce, @intCast(terminal));
+                    std.debug.assert(outcome == error.LrConflict);
+                    return error.LrConflict;
+                }
+            }
+            const n_lookaheads = terminals.count();
+            var lookaheads = try allocator.alloc(u32, n_lookaheads);
+            errdefer allocator.free(lookaheads);
+            var it = terminals.iterator(.{});
+            var i: u32 = 0;
+            while (it.next()) |terminal| {
+                lookaheads[i] = @intCast(terminal);
+                i += 1;
+            }
+            self.current_row.occupied.setUnion(terminals);
+            try self.current_row.row.?.reduces.append(allocator, .{
+                .lookaheads = lookaheads,
+                .production = production,
+            });
         }
-        self.current_row.occupied.setUnion(terminals);
-        try self.current_row.row.?.reduces.append(allocator, .{
-            .lookaheads = lookaheads,
-            .production = production,
-        });
-    }
-    pub fn acceptOnEoi(self: *@This(), allocator: std.mem.Allocator) ActionError!void {
-        // New `state` can be any
-        return self.shift(allocator, self.symbol_spec.terminals.eoi, 0);
-    }
-    pub fn done(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-        try self.potentialEndOfPreviousRow(allocator);
-    }
-};
+        pub fn acceptOnEoi(self: *@This(), allocator: std.mem.Allocator) ActionError!void {
+            // New `state` can be any
+            return self.shift(allocator, self.symbol_spec.terminals.eoi, 0);
+        }
+        pub fn done(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
+            try self.potentialEndOfPreviousRow(allocator);
+        }
+    };
+}
 
 /// Emit Zig code to handle any LR-style ACTION table. A `ConflictResolver`
 /// of `void` means no conflict resolution.
-pub fn ActionHandler(comptime ConflictResolver: type) type {
+pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) type {
     if (ConflictResolver == void) {
         // We have specialized the case when no conflict resolution is needed
         // (optimized code/data model).
-        return ActionHandlerNoConflict;
+        return ActionHandlerNoConflict(StateId);
     }
     return struct {
         symbol_spec: *const sym.SymbolSpec,
         /// Borrowed
-        conflict_handler: *ConflictHandler(ConflictResolver),
+        conflict_handler: *Lr0ConflictHandler(ConflictResolver),
         /// ACTION[state][terminal]
-        action_table: std.ArrayList(non_lr0.ActionRow),
+        action_table: std.ArrayList(non_lr0.ActionRow(StateId)),
 
         // --- Internal
         /// Lazy array of length (number of terminals) for conflict detection
@@ -176,15 +178,15 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
         /// Refers to an ACTION cell that is a reduce. See `.lazy`.
         const LazyEntry = struct {
             /// For which state is this?
-            state: u32,
-            /// Index in `row.reduces` for that state's `ActionRow`.
+            state: StateId,
+            /// Index in `row.reduces` for that state's `ActionRow(StateId)`.
             group_index: u32,
         };
         /// An ACTION row being built (corresponds to current state).
         const BuildingActionRow = struct {
             /// The shifts ArrayList's ownership is transferred to the completed
             /// row directly.
-            shifts: std.ArrayList(non_lr0.ShiftCell),
+            shifts: std.ArrayList(common.ShiftCell(StateId)),
             /// This array list never has its objects deinited to prevent
             /// reallocation over different states. Its len represents how
             /// many have been inited.
@@ -251,7 +253,7 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
 
             /// End the current building row and return the resulting row
             /// (ownership transferred).
-            pub fn endRow(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!non_lr0.ActionRow {
+            pub fn endRow(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!non_lr0.ActionRow(StateId) {
                 var reduces_slice = try allocator.alloc(non_lr0.GroupedReduces, self.reduce_len);
                 errdefer allocator.free(reduces_slice);
                 const reduces: std.ArrayList(non_lr0.GroupedReduces) = .fromOwnedSlice(reduces_slice);
@@ -288,7 +290,7 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
             }
         };
 
-        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *ConflictHandler(ConflictResolver)) std.mem.Allocator.Error!@This() {
+        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *Lr0ConflictHandler(ConflictResolver)) std.mem.Allocator.Error!@This() {
             const lazy = try allocator.alloc(LazyEntry, symbol_spec.terminals.count);
             errdefer allocator.free(lazy);
             const has_lazy = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
@@ -333,7 +335,7 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
         // Remember reduce callbacks get called prior to shift callbacks for
         // any given state.
         pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: u32) ActionError!void {
-            const state: u32 = @intCast(self.action_table.items.len);
+            const state: StateId = @intCast(self.action_table.items.len);
             var it = terminals.iterator(.{});
             const group_index: u32 = self.current_row.reduce_len;
             try self.current_row.addReduce(allocator, production, terminals);
@@ -374,8 +376,8 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
                 self.current_row.popReduce();
             }
         }
-        pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: u32) ActionError!void {
-            const state: u32 = @intCast(self.action_table.items.len);
+        pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: StateId) ActionError!void {
+            const state: StateId = @intCast(self.action_table.items.len);
             // Check for conflict
             // The shift action does not go into the lazy array at all since
             // all shift-reduce conflicts are detected in `shift`, thanks to
@@ -386,7 +388,7 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
                 if (existing.state == state) {
                     // Oops, shift-reduce conflict
                     const reduce_group = self.current_row.getReduce(existing.group_index);
-                    const which = try self.conflict_handler.onShiftReduce(terminal, new_state, reduce_group.production);
+                    const which = try self.conflict_handler.onShiftReduce(terminal, reduce_group.production);
                     switch (which) {
                         .shift => {
                             // Replace reduce with shift
@@ -403,7 +405,7 @@ pub fn ActionHandler(comptime ConflictResolver: type) type {
                 }
             }
             if (do_shift) {
-                try self.current_row.shifts.append(allocator, .{ .terminal = terminal, .state = new_state });
+                try self.current_row.shifts.append(allocator, .{ .terminal = terminal, .new_state = new_state });
             }
         }
         pub fn acceptOnEoi(self: *@This(), allocator: std.mem.Allocator) ActionError!void {

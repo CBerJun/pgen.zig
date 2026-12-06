@@ -75,7 +75,7 @@ pub fn main(init: std.process.Init) !void {
     var backend: pgen_core.backend.SlrBackend(
         // Meta parser currently does not need conflict resolution
         void,
-        pgen_core.backend.SwitchGotoHandler,
+        pgen_core.backend.SwitchGotoHandler(pgen_core.lr0.InternedStates.Id),
     ) = .{
         .skeleton = &parser_skeleton,
         .follow_sets = &follow_set,

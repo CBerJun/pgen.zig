@@ -508,14 +508,16 @@ const entry_core_set: [1]CompactItems.Id = .{CompactItems.augmented_0};
 
 /// Holds two-way mapping between core sets and LR(0) states in an automaton.
 pub const InternedStates = struct {
-    // TODO: Use a named Id type, not u32
     /// Mapping from state ID to core set. All core sets are sorted by `CompactItems.idSort`.
     cores: std.ArrayList([]const CompactItems.Id),
     /// Reverse lookup of `cores`. Cores are sorted.
-    core_to_id: std.HashMapUnmanaged([]const CompactItems.Id, u32, CompactItems.SetHashContext, std.hash_map.default_max_load_percentage),
+    core_to_id: std.HashMapUnmanaged([]const CompactItems.Id, Id, CompactItems.SetHashContext, std.hash_map.default_max_load_percentage),
     /// All core sets are either static or owned by this arena. Its `child_allocator`
     /// is used to allocate the array list.
     arena: std.heap.ArenaAllocator,
+
+    /// LR(0) state / core set ID.
+    pub const Id = u32;
 
     pub fn init(allocator: std.mem.Allocator) @This() {
         return .{ .cores = .empty, .core_to_id = .empty, .arena = .init(allocator) };
@@ -533,12 +535,12 @@ pub const InternedStates = struct {
     }
 
     /// Get core item set (sorted) of a LR(0) state.
-    pub fn coreOf(self: @This(), lr0_state: u32) []const CompactItems.Id {
+    pub fn coreOf(self: @This(), lr0_state: Id) []const CompactItems.Id {
         return self.cores.items[lr0_state];
     }
 
     /// Get state ID from (sorted) core item set.
-    pub fn idOf(self: @This(), core: []const CompactItems.Id) u32 {
+    pub fn idOf(self: @This(), core: []const CompactItems.Id) Id {
         return self.core_to_id.get(core).?;
     }
 };
@@ -555,8 +557,8 @@ pub const InternedStates = struct {
 /// fn beginState() E!void
 /// fn acceptOnEoi() E!void
 /// fn reduce(production: u32) E!void
-/// fn goto(nt: u32, state: u32) E!void
-/// fn shift(terminal: u32, state: u32) E!void
+/// fn goto(nt: u32, state: InternedStates.Id) E!void
+/// fn shift(terminal: u32, state: InternedStates.Id) E!void
 /// fn endTableGen() E!void
 /// ```
 /// where `E` is `Backend.Error || std.mem.Allocator.Error`.
@@ -631,7 +633,7 @@ pub fn lr0(
     // `total_state-1` (inclusive). For each state in work list, we find the
     // closure and explore its neighbor states, adding new states to the work
     // list by incrementing `states.items.len`.
-    var state: u32 = 0; // Current state we are working on
+    var state: InternedStates.Id = 0; // Current state we are working on
     while (state < states.items.len) : (state += 1) {
         const core_set = states.items[state];
         try backend.beginState();
@@ -762,7 +764,7 @@ pub const Automaton = struct {
         /// is undefined and means we should accept and stop the automaton.
         symbol: cfg.Symbol,
         /// The neighbor state. Undefined if `symbol` is EOI.
-        state: u32,
+        state: InternedStates.Id,
     };
 
     pub fn deinit(self: *@This()) void {
@@ -815,10 +817,10 @@ pub const Automaton = struct {
             try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = self.eoi }, .state = undefined });
         }
         pub fn reduce(_: @This(), _: u32) Error!void {}
-        pub fn goto(self: *@This(), nt: u32, state: u32) std.mem.Allocator.Error!void {
+        pub fn goto(self: *@This(), nt: u32, state: InternedStates.Id) std.mem.Allocator.Error!void {
             try self.current_succ.append(self.allocator(), .{ .symbol = .{ .nonterminal = nt }, .state = state });
         }
-        pub fn shift(self: *@This(), terminal: u32, state: u32) std.mem.Allocator.Error!void {
+        pub fn shift(self: *@This(), terminal: u32, state: InternedStates.Id) std.mem.Allocator.Error!void {
             try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = terminal }, .state = state });
         }
         pub fn endTableGen(self: *@This()) std.mem.Allocator.Error!void {

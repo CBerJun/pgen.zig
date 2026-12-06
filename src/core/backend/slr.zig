@@ -6,7 +6,7 @@ const common = @import("./common.zig");
 const non_lr0 = @import("./non_lr0.zig");
 const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
 const ActionHandler = @import("./action_handler.zig").ActionHandler;
-const ConflictHandler = @import("./conflict_handler.zig").ConflictHandler;
+const Lr0ConflictHandler = @import("./conflict_handler.zig").Lr0ConflictHandler;
 const lr0_core = @import("../lr0.zig");
 const sym = @import("../sym.zig");
 const cfg = @import("../cfg.zig");
@@ -18,10 +18,10 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
         skeleton: *ParserSkeleton,
         /// Precomputed FOLLOW sets for SLR
         follow_sets: *const lr0_core.DpBasedSets,
-        action_handler: ActionHandler(ConflictResolver) = undefined,
+        action_handler: ActionHandler(ConflictResolver, lr0_core.InternedStates.Id) = undefined,
         goto_handler: GotoHandler,
         conflict_resolver: ConflictResolver,
-        conflict_handler: ConflictHandler(ConflictResolver) = undefined,
+        conflict_handler: Lr0ConflictHandler(ConflictResolver) = undefined,
         // Internal fields:
         allocator: std.mem.Allocator = undefined,
         /// Nullable to keep track if `beginTableGen` was ever invoked
@@ -46,7 +46,7 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             self.allocator = allocator;
             self.symbol_spec = symbol_spec;
             self.productions = productions;
-            self.action_handler = try ActionHandler(ConflictResolver).init(
+            self.action_handler = try ActionHandler(ConflictResolver, lr0_core.InternedStates.Id).init(
                 self.allocator,
                 symbol_spec,
                 &self.conflict_handler,
@@ -63,13 +63,13 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             try self.goto_handler.newState(self.allocator);
             self.conflict_handler.beginState();
         }
-        pub fn goto(self: *@This(), nt: u32, state: u32) Error!void {
+        pub fn goto(self: *@This(), nt: u32, state: lr0_core.InternedStates.Id) Error!void {
             try self.goto_handler.goto(self.allocator, nt, state);
         }
         pub fn acceptOnEoi(self: *@This()) Error!void {
             try self.action_handler.acceptOnEoi(self.allocator);
         }
-        pub fn shift(self: *@This(), terminal: u32, state: u32) Error!void {
+        pub fn shift(self: *@This(), terminal: u32, state: lr0_core.InternedStates.Id) Error!void {
             try self.action_handler.shift(self.allocator, terminal, state);
         }
         pub fn reduce(self: *@This(), production: u32) Error!void {
@@ -84,16 +84,15 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             try self.action_handler.done(self.allocator);
             const actions = self.action_handler.action_table.items;
             try switch (self.action_packing) {
-                .@"packed" => non_lr0.actionTableToActionMethodPacked(symbol_spec, actions, self.skeleton, self.allocator),
-                .nested_switch => non_lr0.actionTableToActionMethodSwitch(symbol_spec, actions, self.skeleton),
+                .@"packed" => non_lr0.actionTableToActionMethodPacked(lr0_core.InternedStates.Id, symbol_spec, actions, self.skeleton, self.allocator),
+                .nested_switch => non_lr0.actionTableToActionMethodSwitch(lr0_core.InternedStates.Id, symbol_spec, actions, self.skeleton),
             };
             if (try self.skeleton.implementListNonRejectTerminals()) {
-                try non_lr0.actionTableToListNonRejectTerminals(self.skeleton, actions);
+                try non_lr0.actionTableToListNonRejectTerminals(lr0_core.InternedStates.Id, self.skeleton, actions);
                 try self.skeleton.endMethod();
             }
             try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
-            const num_states: u32 = @intCast(self.conflict_handler.state_counter);
-            try self.skeleton.writeEpilog(num_states);
+            try self.skeleton.writeEpilog(self.conflict_handler.state_counter);
         }
     };
 }

@@ -155,7 +155,7 @@ const NonterminalExplainer = struct {
         }
     }
 
-    pub fn writeAndAddAction(self: *@This(), writer: *std.Io.Writer, action: pgen_core.backend.Action) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
+    pub fn writeAndAddAction(self: *@This(), writer: *std.Io.Writer, action: pgen_core.backend.ReportedAction) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
         switch (action) {
             .shift => try writer.writeAll("shift"),
             .reduce => |prod_id| {
@@ -266,7 +266,7 @@ pub fn conflict(
     try writer.writeAll("You may want to rewrite the grammar, or, *only if appropriate*, explicitly resolve the conflict:\n");
     var rename_of_aux_required = false;
     var shift_reduce: ?u1 = null;
-    for ([_]pgen_core.backend.Action{ report.action1, report.action2 }, 0..) |action, i| {
+    for ([_]pgen_core.backend.ReportedAction{ report.action1, report.action2 }, 0..) |action, i| {
         switch (action) {
             .reduce => {
                 const lhs = productions.lhs[action.reduce];

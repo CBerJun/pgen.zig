@@ -141,7 +141,7 @@ pub const InternedStates = struct {
     /// Pooled lookahead sets; all owned lookahead sets are here.
     lookahead_arena: std.ArrayList(std.DynamicBitSetUnmanaged.MaskInt),
     /// Mapping from LR(1) state ID to LR(0) state (core set) ID
-    lr0_core: std.ArrayList(u32),
+    lr0_core: std.ArrayList(lr0.InternedStates.Id),
     /// Mapping from LR(1) state ID to index offset into `lookahead_arena`
     /// indicating the lookahead sets for each LR(0) core item, in the sorted
     /// order. So this actually contains x"LR(0) core set length" bitsets of
@@ -160,7 +160,7 @@ pub const InternedStates = struct {
     pub const Id = u32;
 
     /// `lookahead_sets` is a packed array of bitsets as described above.
-    fn hashLr1Item(lr0_core: u32, lookahead_sets: []const std.DynamicBitSetUnmanaged.MaskInt) u64 {
+    fn hashLr1Item(lr0_core: InternedStates.Id, lookahead_sets: []const std.DynamicBitSetUnmanaged.MaskInt) u64 {
         return std.hash.Wyhash.hash(lr0_core, std.mem.sliceAsBytes(lookahead_sets));
     }
 
@@ -195,7 +195,7 @@ pub const InternedStates = struct {
 
     /// A candidate LR(1) item to intern / test against the hashmap.
     const CandidateItem = struct {
-        lr0_core: u32,
+        lr0_core: InternedStates.Id,
         /// Packed as described above.
         lookahead_sets: [*]std.DynamicBitSetUnmanaged.MaskInt,
     };
@@ -237,7 +237,7 @@ pub const InternedStates = struct {
 
     /// Get LR(1) state ID from a LR(1) core set. Create a new state if not found.
     /// Input memory is borrowed.
-    pub fn intern(self: *@This(), lr0_core: u32, lookahead_sets: []const std.DynamicBitSetUnmanaged.MaskInt) std.mem.Allocator.Error!Id {
+    pub fn intern(self: *@This(), lr0_core: InternedStates.Id, lookahead_sets: []const std.DynamicBitSetUnmanaged.MaskInt) std.mem.Allocator.Error!Id {
         const candidate: CandidateItem = .{ .lr0_core = lr0_core, .lookahead_sets = lookahead_sets.ptr };
         const gop = try self.core_to_id.getOrPutContextAdapted(self.allocator, candidate, CandidateContext{ .owner = self }, IdHashContext{ .owner = self });
         if (gop.found_existing) {

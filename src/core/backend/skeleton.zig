@@ -552,22 +552,22 @@ pub const ParserSkeleton = struct {
         return std.math.log2_int_ceil(u32, symbol_spec.nonterminals.count);
     }
 
-    pub fn stateBits(_: @This(), num_states: u32) std.math.Log2IntCeil(u32) {
+    pub fn stateBits(_: @This(), num_states: usize) std.math.Log2IntCeil(usize) {
         // There is at least 1 state: the starting state 0.
-        return std.math.log2_int_ceil(u32, num_states);
+        return std.math.log2_int_ceil(usize, num_states);
     }
 
     pub fn writeReduceAction(self: @This(), prod_id: u32) std.Io.Writer.Error!void {
         try self.z.out.print(".{{.reduce = {}}}", .{prod_id});
     }
 
-    pub fn writeShiftAction(self: @This(), new_state: u32) std.Io.Writer.Error!void {
+    pub fn writeShiftAction(self: @This(), new_state: usize) std.Io.Writer.Error!void {
         try self.z.out.print(".{{.shift = {}}}", .{new_state});
     }
 
     /// Writes information that can only be written *after* the table gen process
     /// is done.
-    pub fn writeEpilog(self: *@This(), num_states: u32) std.Io.Writer.Error!void {
+    pub fn writeEpilog(self: *@This(), num_states: usize) std.Io.Writer.Error!void {
         try self.z.writeNewline();
         try self.z.printLine("const StateSize = u{};", .{self.stateBits(num_states)});
         if (self.config.node_count_bits > 0) {
@@ -602,6 +602,7 @@ pub const ParserSkeleton = struct {
     /// for `state` that are non-reject. Only implement if this method returns
     /// true.
     pub fn implementListNonRejectTerminals(self: *@This()) std.Io.Writer.Error!bool {
+        // TODO: not u32! use Token.TagSize
         if (!self.config.list_accepted)
             return false;
         try self.z.writeNewline();
@@ -614,6 +615,7 @@ pub const ParserSkeleton = struct {
     /// `[_][]const u32` (if not `nullable`) or `[_]?[]const u32`
     /// (if `nullable`). `null` means ALL terminals are not rejected. Store
     /// your table in in local variable `lookup`.
+    /// TODO: not u32! use Token.TagSize
     pub fn listNonRejectTerminalsByLookup(self: *@This(), nullable: bool) std.Io.Writer.Error!void {
         if (nullable) {
             try self.z.writeLine("if (lookup[state]) |slice| {");

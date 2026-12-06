@@ -10,7 +10,7 @@ const slr = @import("./slr.zig");
 const skeleton = @import("./skeleton.zig");
 
 pub const PackingTag = common.PackingTag;
-pub const Action = common.Action;
+pub const ReportedAction = common.ReportedAction;
 pub const ReportedConflict = common.ReportedConflict;
 pub const ZigEmitter = emit.ZigEmitter;
 pub const ParserSkeleton = skeleton.ParserSkeleton;

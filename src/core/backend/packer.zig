@@ -8,53 +8,55 @@ const GrowingBitset = @import("../growing_bitset.zig").GrowingBitset;
 
 /// Shared packer sort key used by ACTION and GOTO table packers in heuristic
 /// row sorting. The data precomputed in the sort pass is also reused later.
-pub const PackerSortEntry = struct {
-    /// Nonterminal for GOTO; state for ACTION
-    row: u32,
-    // A column is state for GOTO; lookahead terminal for ACTION.
-    /// Minimum column that's an exception (see `noException` too)
-    min_column: u32,
-    /// Maximum column that's an exception (see `noException` too)
-    max_column: u32,
-    /// Number of exception columns
-    num_columns: u32,
+pub fn PackerSortEntry(comptime RowSize: type, comptime ColSize: type) type {
+    return struct {
+        /// Nonterminal for GOTO; state for ACTION
+        row: RowSize,
+        // A column is state for GOTO; lookahead terminal for ACTION.
+        /// Minimum column that's an exception (see `noException` too)
+        min_column: ColSize,
+        /// Maximum column that's an exception (see `noException` too)
+        max_column: ColSize,
+        /// Number of exception columns
+        num_columns: ColSize,
 
-    /// A row that has no exception uses this special sort entry
-    pub fn noException(row: u32) @This() {
-        return .{
-            .row = row,
-            .min_column = std.math.maxInt(u32),
-            .max_column = 0,
-            .num_columns = 0,
-        };
-    }
+        /// A row that has no exception uses this special sort entry
+        pub fn noException(row: RowSize) @This() {
+            return .{
+                .row = row,
+                .min_column = std.math.maxInt(ColSize),
+                .max_column = 0,
+                .num_columns = 0,
+            };
+        }
 
-    /// Whether this row has no exception at all
-    pub fn isNoException(self: @This()) bool {
-        return self.num_columns == 0;
-    }
+        /// Whether this row has no exception at all
+        pub fn isNoException(self: @This()) bool {
+            return self.num_columns == 0;
+        }
 
-    pub fn width(self: @This()) u32 {
-        // The only overflow case is when `noException`
-        return self.max_column -| self.min_column;
-    }
+        pub fn width(self: @This()) ColSize {
+            // The only overflow case is when `noException`
+            return self.max_column -| self.min_column;
+        }
 
-    /// Wider rows come first. Only compare between rows in the same table.
-    pub fn lessThan(_: void, a: @This(), b: @This()) bool {
-        const aw = a.width();
-        const bw = b.width();
-        // Ensure a stable sort key: `row` is the unique tie-breaker.
-        // Sort first by width (wider first), then by number of columns
-        // (larger first).
-        return aw > bw or (aw == bw and (a.num_columns > b.num_columns or (a.num_columns == b.num_columns and a.row < b.row)));
-    }
+        /// Wider rows come first. Only compare between rows in the same table.
+        pub fn lessThan(_: void, a: @This(), b: @This()) bool {
+            const aw = a.width();
+            const bw = b.width();
+            // Ensure a stable sort key: `row` is the unique tie-breaker.
+            // Sort first by width (wider first), then by number of columns
+            // (larger first).
+            return aw > bw or (aw == bw and (a.num_columns > b.num_columns or (a.num_columns == b.num_columns and a.row < b.row)));
+        }
 
-    /// If this row *may* be identical with another row. true => perhaps,
-    /// false => definitely not.
-    pub fn possiblyIdenticalWith(self: @This(), other: @This()) bool {
-        return self.min_column == other.min_column and self.max_column == other.max_column and self.num_columns == other.num_columns;
-    }
-};
+        /// If this row *may* be identical with another row. true => perhaps,
+        /// false => definitely not.
+        pub fn possiblyIdenticalWith(self: @This(), other: @This()) bool {
+            return self.min_column == other.min_column and self.max_column == other.max_column and self.num_columns == other.num_columns;
+        }
+    };
+}
 
 /// Used by packers. `MaterializedRow` must implement:
 /// ```zig
@@ -62,24 +64,23 @@ pub const PackerSortEntry = struct {
 /// fn hash(self: *@This()) u64
 /// ```
 /// You must pre-materialize all rows used.
-pub fn RowHashContext(comptime MaterializedRow: type) type {
+pub fn RowHashContext(comptime MaterializedRow: type, comptime RowSize: type) type {
     return struct {
         /// Borrowed.
-        materialized_rows: MaterializedRows(MaterializedRow),
+        materialized_rows: MaterializedRows(MaterializedRow, RowSize),
 
-        pub fn eql(self: @This(), a: u32, b: u32) bool {
+        pub fn eql(self: @This(), a: RowSize, b: RowSize) bool {
             const mr_a = self.materialized_rows.getAssert(a);
             const mr_b = self.materialized_rows.getAssert(b);
             // `mustEql` may return false for two rows that are actually identical, but:
-            // 1. We must consistent every time it's called
+            // 1. We must be consistent every time it's called
             // 2. This weakens the optimization of course
             // 3. Same hash for two equal rows
             return mr_a.mustEql(mr_b.*);
         }
 
-        pub fn hash(self: @This(), state: u32) u64 {
-            const mr = self.materialized_rows.getAssert(state);
-            return mr.hash();
+        pub fn hash(self: @This(), x: RowSize) u64 {
+            return self.materialized_rows.getAssert(x).hash();
         }
     };
 }
@@ -90,12 +91,12 @@ pub fn RowHashContext(comptime MaterializedRow: type) type {
 /// ```zig
 /// fn deinit(self: *@This(), allocator: std.mem.Allocator) void
 /// ```
-pub fn MaterializedRows(comptime MaterializedRow: type) type {
+pub fn MaterializedRows(comptime MaterializedRow: type, comptime RowSize: type) type {
     return struct {
         rows: []?*MaterializedRow,
         allocator: std.mem.Allocator,
 
-        pub fn init(allocator: std.mem.Allocator, num_rows: u32) std.mem.Allocator.Error!@This() {
+        pub fn init(allocator: std.mem.Allocator, num_rows: RowSize) std.mem.Allocator.Error!@This() {
             const rows = try allocator.alloc(?*MaterializedRow, num_rows);
             errdefer allocator.free(rows);
             @memset(rows, null);
@@ -115,7 +116,7 @@ pub fn MaterializedRows(comptime MaterializedRow: type) type {
 
         /// Materialize `row_id` asserting it hasn't been materialized. Steals
         /// the ownership of `row` on success.
-        pub fn materializeAssert(self: @This(), row_id: u32, row: MaterializedRow) std.mem.Allocator.Error!void {
+        pub fn materializeAssert(self: @This(), row_id: RowSize, row: MaterializedRow) std.mem.Allocator.Error!void {
             std.debug.assert(self.rows[row_id] == null);
             const mr = try self.allocator.create(MaterializedRow);
             errdefer self.allocator.destroy(mr);
@@ -124,12 +125,12 @@ pub fn MaterializedRows(comptime MaterializedRow: type) type {
         }
 
         /// `row_id` must have been materialized.
-        pub fn getAssert(self: @This(), row_id: u32) *MaterializedRow {
+        pub fn getAssert(self: @This(), row_id: RowSize) *MaterializedRow {
             return self.rows[row_id].?;
         }
 
         /// Dematerialize an already-materialized `row_id`.
-        pub fn dematerializeAssert(self: @This(), row_id: u32) void {
+        pub fn dematerializeAssert(self: @This(), row_id: RowSize) void {
             const mr_ptr = self.rows[row_id].?;
             mr_ptr.deinit(self.allocator);
             self.allocator.destroy(mr_ptr);
@@ -142,21 +143,22 @@ pub fn MaterializedRows(comptime MaterializedRow: type) type {
 /// (traditional) LR-family algorithms. A consumer must implement a `PackerBackend`
 /// supporting the following:
 /// ```zig
+/// const StateId = u32; // type of unsigned to store a state ID
 /// const ExceptionIterator = struct {
 ///     fn next(self: *@This()) ?Packer(PackerBackend).ActionEntry
 /// };
 /// const QueryError = error {...};
-/// fn numStates(self: @This()) u32
+/// fn numStates(self: @This()) StateId
 /// /// Default action for this state
-/// fn rowDefault(self: *@This(), state: u32) QueryError!Packer(PackerBackend).CompactAction
+/// fn rowDefault(self: *@This(), state: StateId) QueryError!Packer(PackerBackend).CompactAction
 /// /// Iterate through the exceptions (non-default columns)
-/// fn rowExceptions(self: *@This(), state: u32) QueryError!ExceptionIterator
+/// fn rowExceptions(self: *@This(), state: StateId) QueryError!ExceptionIterator
 /// ```
 pub fn Packer(comptime Backend: type) type {
     return struct {
         symbol_spec: *const sym.SymbolSpec,
         backend: *Backend,
-        num_states: u32,
+        num_states: Backend.StateId,
         /// `action` and `check` arrays combined.
         t_action: std.ArrayList(ActionEntry),
         /// Base of each row in compact `t_action`, or `no_row` if it's always
@@ -246,7 +248,7 @@ pub fn Packer(comptime Backend: type) type {
         /// An action in generated compact representation.
         pub const CompactAction = union(enum) {
             /// State number
-            shift: u32,
+            shift: Backend.StateId,
             /// Rule ID
             reduce: u32,
             accept,
@@ -356,12 +358,14 @@ pub fn Packer(comptime Backend: type) type {
             }
         };
 
+        const SortEntry = PackerSortEntry(Backend.StateId, u32);
+
         pub fn makePack(self: *@This()) (std.mem.Allocator.Error || Backend.QueryError)!void {
             // Collect basic info on each row (first pass)
-            var sort_entries = try self.allocator.alloc(PackerSortEntry, self.num_states);
+            var sort_entries = try self.allocator.alloc(SortEntry, self.num_states);
             defer self.allocator.free(sort_entries);
             for (0..self.num_states) |state_usize| {
-                const state: u32 = @intCast(state_usize);
+                const state: Backend.StateId = @intCast(state_usize);
                 const entry = &sort_entries[state];
                 entry.* = .noException(state);
                 var it: Backend.ExceptionIterator = try self.backend.rowExceptions(state);
@@ -373,21 +377,21 @@ pub fn Packer(comptime Backend: type) type {
                 }
             }
             // Sort the rows (heuristic, widest row first inserted)
-            std.mem.sortUnstable(PackerSortEntry, sort_entries, {}, PackerSortEntry.lessThan);
+            std.mem.sortUnstable(SortEntry, sort_entries, {}, SortEntry.lessThan);
             // Now pack the rows into arrays.
             // Maintain a hashmap of already-inserted rows, keyed by their entire
             // row data. So that identical rows can share the same base offset.
             // As a constant optimization we can clear the hashmap every time
             // sort entry changes.
-            var row_map: std.HashMapUnmanaged(u32, void, RowHashContext(MaterializedRow), std.hash_map.default_max_load_percentage) = .empty;
+            var row_map: std.HashMapUnmanaged(Backend.StateId, void, RowHashContext(MaterializedRow, Backend.StateId), std.hash_map.default_max_load_percentage) = .empty;
             defer row_map.deinit(self.allocator);
             // This is fine since `row_map` starts out as empty anyway:
             var prev_sort_entry = sort_entries[0];
             // Because hash requires a sorted row comparable with another, we
             // need to also cache the materialized rows (default + exception table).
-            var materialized_rows = try MaterializedRows(MaterializedRow).init(self.allocator, self.num_states);
+            var materialized_rows = try MaterializedRows(MaterializedRow, Backend.StateId).init(self.allocator, self.num_states);
             defer materialized_rows.deinit();
-            const hash_context: RowHashContext(MaterializedRow) = .{
+            const hash_context: RowHashContext(MaterializedRow, Backend.StateId) = .{
                 .materialized_rows = materialized_rows,
             };
             for (sort_entries) |sort_entry| {
