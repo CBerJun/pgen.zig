@@ -215,8 +215,8 @@ pub const Driver = struct {
         ds: *pgen_core.lr0.DataStructures,
         cfg_managed: *pgen_core.ast2cfg.CfgManaged,
         compact_items: pgen_core.lr0.CompactItems,
-        tarjan: pgen_core.digraph.TarjanSccResult,
-        first_reachability: pgen_core.digraph.ReachDpResult,
+        tarjan: pgen_core.digraph.TarjanSccResult(pgen_core.sym.Nonterminals.Id),
+        first_reachability: pgen_core.digraph.ReachDpResult(pgen_core.sym.Nonterminals.Id),
         sym_diagnostic: pgen_core.sym.DiagnosticInfo,
     ) Error!void {
         const cr_passed = if (has_cr) conflict_resolver.? else {};

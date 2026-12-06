@@ -16,7 +16,7 @@ pub const Lr0ActionRow = union(enum) {
     /// Always reject
     reject,
     /// Always reduce using this production
-    reduce: u32,
+    reduce: cfg.CfgProductions.Id,
     /// Shift/Accept based on (indexed by) upcoming terminal, or reject.
     shift: std.ArrayList(common.ShiftCell(lr0.InternedStates.Id)),
 
@@ -82,7 +82,7 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
             // `state` can be anything.
             try self.shift(self.symbol_spec.?.terminals.eoi, 0);
         }
-        pub fn reduce(self: *@This(), production: u32) Error!void {
+        pub fn reduce(self: *@This(), production: cfg.CfgProductions.Id) Error!void {
             const row = &self.action_table.items[self.action_table.items.len - 1];
             switch (row.*) {
                 .reject => {
@@ -96,10 +96,10 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
                 },
             }
         }
-        pub fn goto(self: *@This(), nt: u32, state: lr0.InternedStates.Id) Error!void {
+        pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: lr0.InternedStates.Id) Error!void {
             try self.goto_handler.goto(self.allocator, nt, state);
         }
-        pub fn shift(self: *@This(), terminal: u32, state: lr0.InternedStates.Id) Error!void {
+        pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: lr0.InternedStates.Id) Error!void {
             const row = &self.action_table.items[self.action_table.items.len - 1];
             switch (row.*) {
                 .reject => {
@@ -190,16 +190,17 @@ const Lr0ActionTablePackerBackend = struct {
     /// BORROWED action table
     actions: []Lr0ActionRow,
     /// EOI terminal ID
-    eoi: u32,
+    eoi: sym.Terminals.Id,
 
     pub const StateId = lr0.InternedStates.Id;
 
     pub const ExceptionIterator = struct {
         row: *const Lr0ActionRow,
         /// `eoi` from the owner
-        eoi: u32,
-        /// Next index to return for `.shift` rows.
-        i: u32 = 0,
+        eoi: sym.Terminals.Id,
+        /// Next index to return for `.shift` rows. Value is capped by column
+        /// size i.e. max number of terminals.
+        i: sym.Terminals.Id = 0,
 
         pub fn next(self: *@This()) ?Packer(Lr0ActionTablePackerBackend).ActionEntry {
             return switch (self.row.*) {

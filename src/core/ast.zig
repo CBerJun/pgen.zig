@@ -1,6 +1,8 @@
 //! Abstract syntax tree for a grammar (EBNF)
 const std = @import("std");
 
+const sym = @import("./sym.zig");
+
 /// Less than comparison function to sort by pointer's numeric value.
 /// Works well if you just need an arbitrary ordering between unique objects.
 fn ascPtr(comptime T: type) fn (void, *const T, *const T) bool {
@@ -17,8 +19,8 @@ fn ascPtr(comptime T: type) fn (void, *const T, *const T) bool {
 /// All the pointers representing subexpressions are supposed to be pointing to
 /// an interned instance.
 pub const Expr = union(enum) {
-    nonterminal: u32,
-    terminal: u32,
+    nonterminal: sym.Nonterminals.Id,
+    terminal: sym.Terminals.Id,
     concat: []*const Expr,
     zero_or_more: *const Expr,
     one_or_more: *const Expr,
@@ -79,6 +81,7 @@ pub const ExprPool = struct {
     /// us to clean up lazily (at the cost of more memory used per entry).
     epoch: Epoch,
 
+    /// Limits the number of calls to `astToCfg` using this pool.
     pub const Epoch = u32;
 
     /// An entry in the pool representing one `Expr`. It contains extra
@@ -90,8 +93,11 @@ pub const ExprPool = struct {
         epoch: Epoch,
 
         // Below fields are for business logic. See `astToCfg`.
-        uses: u32,
-        converted_nt: u32,
+        uses: Uses,
+        converted_nt: sym.Nonterminals.Id,
+
+        /// Limits the number of times the same AST node can be used in a grammar.
+        pub const Uses = u32;
 
         pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
             self.expr.free(allocator);
@@ -157,11 +163,11 @@ pub const ExprPool = struct {
         return self.intern(.epsilon);
     }
 
-    pub fn makeNonterminal(self: *@This(), nt: u32) std.mem.Allocator.Error!*const Expr {
+    pub fn makeNonterminal(self: *@This(), nt: sym.Nonterminals.Id) std.mem.Allocator.Error!*const Expr {
         return self.intern(.{ .nonterminal = nt });
     }
 
-    pub fn makeTerminal(self: *@This(), tid: u32) std.mem.Allocator.Error!*const Expr {
+    pub fn makeTerminal(self: *@This(), tid: sym.Terminals.Id) std.mem.Allocator.Error!*const Expr {
         return self.intern(.{ .terminal = tid });
     }
 

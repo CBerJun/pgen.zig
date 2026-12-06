@@ -6,11 +6,12 @@
 
 const std = @import("std");
 const digraph = @import("./digraph.zig");
+const sym = @import("./sym.zig");
 
 /// A shift-reduce conflict resolver entry, nonterminal (lhs of reduce) + terminal
 pub const ShiftReduceKey = struct {
-    nt: u32,
-    t: u32,
+    nt: sym.Nonterminals.Id,
+    t: sym.Terminals.Id,
 };
 
 /// Hash context for `ShiftReduceKey`
@@ -62,7 +63,7 @@ pub const ShiftReduceBuilder = struct {
         self.* = undefined;
     }
 
-    pub fn addRule(self: *@This(), nt: u32, t: u32, rel: ShiftReduceDecision) (Error || std.mem.Allocator.Error)!void {
+    pub fn addRule(self: *@This(), nt: sym.Nonterminals.Id, t: sym.Terminals.Id, rel: ShiftReduceDecision) (Error || std.mem.Allocator.Error)!void {
         const key: ShiftReduceKey = .{ .nt = nt, .t = t };
         const gop = try self.map.getOrPut(key);
         if (gop.found_existing) {
@@ -82,6 +83,11 @@ pub const RRResolverTag = enum {
     dp,
 };
 
+/// Limit the max # of priority rules
+pub const RRSize = u32;
+
+const RRGraph = digraph.Digraph(sym.Nonterminals.Id, RRSize);
+
 /// The reduce-reduce priority is more complicated since we're basically given
 /// a bunch of irreflexive, transitive relations, and we need answer online
 /// queries about the relation between two elements (<, >, or unknown). This
@@ -91,14 +97,14 @@ pub const RRResolverTag = enum {
 pub const ReduceReduceBuilder = struct {
     allocator: std.mem.Allocator,
     /// Adjacency of graph in which there is an edge u -> v iff u > v.
-    succ: []std.ArrayList(u32),
+    succ: []std.ArrayList(sym.Nonterminals.Id),
     /// If `succ` ownership has been successfully transferred
     succ_transferred: bool,
     /// See `retrieve`; set on error, owned, set to empty slice when transferred
-    cycle_nodes: []u32,
+    cycle_nodes: []sym.Nonterminals.Id,
 
-    pub fn init(num_nt: u32, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
-        const succ = try allocator.alloc(std.ArrayList(u32), num_nt);
+    pub fn init(num_nt: sym.Nonterminals.Id, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+        const succ = try allocator.alloc(std.ArrayList(sym.Nonterminals.Id), num_nt);
         @memset(succ, .empty);
         return .{
             .allocator = allocator,
@@ -120,7 +126,7 @@ pub const ReduceReduceBuilder = struct {
     }
 
     /// Return `IdenticalOperands` if `lhs == rhs`.
-    pub fn addGreaterThan(self: *@This(), lhs: u32, rhs: u32) (error{IdenticalOperands} || std.mem.Allocator.Error)!void {
+    pub fn addGreaterThan(self: *@This(), lhs: sym.Nonterminals.Id, rhs: sym.Nonterminals.Id) (error{IdenticalOperands} || std.mem.Allocator.Error)!void {
         if (lhs == rhs) {
             return error.IdenticalOperands;
         }
@@ -136,7 +142,7 @@ pub const ReduceReduceBuilder = struct {
     /// e.g. a>b; b>c; c>a. `T` is the resolver implementation.
     pub fn retrieve(self: *@This(), resolver: RRResolverTag) (error{InconsistentRank} || std.mem.Allocator.Error)!RRResolverOwned {
         // Use `empty` not `withSize` so that on error cleanup works correctly
-        var graph = try digraph.Digraph.empty(@intCast(self.succ.len), self.allocator);
+        var graph = try RRGraph.empty(@intCast(self.succ.len), self.allocator);
         errdefer graph.free(self.allocator);
         for (self.succ, 0..) |*al, i| {
             graph.succ[i] = try al.toOwnedSlice(self.allocator);
@@ -145,9 +151,9 @@ pub const ReduceReduceBuilder = struct {
         self.succ = undefined;
         self.succ_transferred = true;
         // Check for cycles in the digraph, and topological sort
-        const top_order = try self.allocator.alloc(u32, graph.n);
+        const top_order = try self.allocator.alloc(sym.Nonterminals.Id, graph.n);
         defer self.allocator.free(top_order);
-        const degree = try self.allocator.alloc(u32, graph.n);
+        const degree = try self.allocator.alloc(RRSize, graph.n);
         defer self.allocator.free(degree);
         if ((try graph.topologicalSort(self.allocator, top_order.ptr, degree.ptr)) < graph.n) {
             // Cycle detected, find an example cycle
@@ -172,17 +178,18 @@ pub const ReduceReduceBuilder = struct {
 /// preprocessing time/memory). Suitable when there isn't too many queries.
 pub const GraphScanRRResolver = struct {
     /// Owned graph
-    graph: digraph.Digraph,
+    graph: RRGraph,
     /// An owned array, the index of each node in a topological order
     /// (so if top_rank[i] = j, then topological_order[j] = i).
-    top_rank: [*]u32,
+    /// Not an nt id, but value is bounded by max # of nts.
+    top_rank: [*]sym.Nonterminals.Id,
     /// Allocator for `graph`. Also used for other purposes.
     allocator: std.mem.Allocator,
 
     /// `graph` is transferred, `top_order` borrowed
-    pub fn init(graph: digraph.Digraph, top_order: [*]u32, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+    pub fn init(graph: RRGraph, top_order: [*]sym.Nonterminals.Id, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
         // Precompute `top_rank` from `top_order`
-        var top_rank = try allocator.alloc(u32, graph.n);
+        var top_rank = try allocator.alloc(sym.Nonterminals.Id, graph.n);
         errdefer allocator.free(top_rank);
         for (0..graph.n) |i| {
             top_rank[top_order[i]] = @intCast(i);
@@ -197,7 +204,7 @@ pub const GraphScanRRResolver = struct {
     }
 
     /// Return the one with a greater priority, or null if order is unspecified
-    pub fn query(self: @This(), x0: u32, x1: u32) std.mem.Allocator.Error!?u1 {
+    pub fn query(self: @This(), x0: sym.Nonterminals.Id, x1: sym.Nonterminals.Id) std.mem.Allocator.Error!?u1 {
         // x0 > x1 iff there is a path from x0 to x1 (vice versa)
         // If neither holds, return null
         if (x0 == x1) {
@@ -230,21 +237,23 @@ pub const DpRRResolver = struct {
     /// that maps nonterminal ID/vertex ID in `graph` into bitset index; or
     /// `unrelated_nonterminal` if the nonterminal has no relevance in reduce-
     /// reduce lookup.
-    vertex_map: []u32,
+    vertex_map: []Vertex,
     /// The lookup table, both indices are ID mapped after `vertex_map`.
     /// [u][v] is set if from `u` you can reach `v`. So [u][u] is always set!
     lookup: []std.DynamicBitSetUnmanaged,
     /// Allocator for `graph`. Also used for other purposes.
     allocator: std.mem.Allocator,
 
-    pub const unrelated_nonterminal = std.math.maxInt(u32);
+    pub const Vertex = sym.Nonterminals.Id;
+
+    pub const unrelated_nonterminal = std.math.maxInt(Vertex);
 
     /// `graph` is transferred, `top_order` borrowed
-    pub fn init(graph: digraph.Digraph, top_order: [*]u32, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+    pub fn init(graph: RRGraph, top_order: [*]sym.Nonterminals.Id, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
         // `graph` no longer needed once precomputed `lookup`.
         defer graph.free(allocator);
         // Find nonterminals that are related to reduce-reduce resolution
-        var vertex_map = try allocator.alloc(u32, graph.n);
+        var vertex_map = try allocator.alloc(Vertex, graph.n);
         errdefer allocator.free(vertex_map);
         // First store whether a vertex is relevant in `vertex_map`.
         @memset(vertex_map, 0);
@@ -257,7 +266,7 @@ pub const DpRRResolver = struct {
             }
         }
         // Assign IDs to the relevant nts now
-        var n: u32 = 0;
+        var n: Vertex = 0;
         for (vertex_map) |*x| {
             if (x.* == 0) {
                 x.* = @This().unrelated_nonterminal;
@@ -268,7 +277,7 @@ pub const DpRRResolver = struct {
             }
         }
         // `n` is now the number of relevant nts; `vertex_map` populated
-        var lookup_i: u32 = 0;
+        var lookup_i: Vertex = 0;
         var lookup = try allocator.alloc(std.DynamicBitSetUnmanaged, n);
         errdefer {
             for (0..lookup_i) |i| {
@@ -282,7 +291,7 @@ pub const DpRRResolver = struct {
         // Now we just do `Digraph.reachability` except that we are already
         // dealing with an acyclic graph, so no Tarjan SCC needed.
         {
-            var i: u32 = graph.n;
+            var i: sym.Nonterminals.Id = graph.n;
             while (i > 0) { // Reverse topological order
                 i -= 1;
                 const nt = top_order[i];
@@ -315,7 +324,7 @@ pub const DpRRResolver = struct {
 
     /// Return the one with a greater priority, or null if order is unspecified.
     /// Return is declared as error union to conform to the public interface.
-    pub fn query(self: @This(), x0: u32, x1: u32) std.mem.Allocator.Error!?u1 {
+    pub fn query(self: @This(), x0: sym.Nonterminals.Id, x1: sym.Nonterminals.Id) std.mem.Allocator.Error!?u1 {
         if (x0 == x1) // lookup[u][u] is always set
             return null;
         // Unrelated nt cannot be compared with any other nt
@@ -344,11 +353,11 @@ pub const NtRelabeling = struct {
     // - if u < base, then u
     // - if u >= base, then u - psa[u-base]
     // `psa.len + base` must be equal to total nonterminal count.
-    base: u32,
+    base: sym.Nonterminals.Id, // not a nt ID but capped by that
     /// Owned
-    psa: []u32,
+    psa: []sym.Nonterminals.Id, // not a nt ID but capped by that
 
-    pub fn map(self: @This(), nt: u32) u32 {
+    pub fn map(self: @This(), nt: sym.Nonterminals.Id) sym.Nonterminals.Id {
         return nt - (if (nt < self.base) 0 else self.psa[nt - self.base]);
     }
 
@@ -365,12 +374,12 @@ pub const RRResolver = struct {
 
     pub const VTable = struct {
         /// Query which nt has a greater priority, or null if order is unspecified
-        query: *const fn (*anyopaque, u32, u32) std.mem.Allocator.Error!?u1,
+        query: *const fn (*anyopaque, sym.Nonterminals.Id, sym.Nonterminals.Id) std.mem.Allocator.Error!?u1,
 
         pub fn fromImplementation(comptime T: type) @This() {
             return .{
                 .query = struct {
-                    pub fn query(self: *anyopaque, x0: u32, x1: u32) std.mem.Allocator.Error!?u1 {
+                    pub fn query(self: *anyopaque, x0: sym.Nonterminals.Id, x1: sym.Nonterminals.Id) std.mem.Allocator.Error!?u1 {
                         return @as(*T, @ptrCast(@alignCast(self))).query(x0, x1);
                     }
                 }.query,
@@ -378,7 +387,7 @@ pub const RRResolver = struct {
         }
     };
 
-    pub fn query(self: @This(), x0: u32, x1: u32) std.mem.Allocator.Error!?u1 {
+    pub fn query(self: @This(), x0: sym.Nonterminals.Id, x1: sym.Nonterminals.Id) std.mem.Allocator.Error!?u1 {
         return self.vtable.query(self.context, x0, x1);
     }
 };
@@ -442,8 +451,8 @@ pub const RRResolverOwned = struct {
 // Conflict resolver template:
 // struct {
 //     pub const Error = error{};
-//     pub fn resolveShiftReduce(self: *@This(), terminal: u32, nonterminal: u32) Error!?ShiftReduceDecision {}
-//     pub fn resolveReduceReduce(self: *@This(), nonterminals: [2]u32) Error!?u1 {}
+//     pub fn resolveShiftReduce(self: *@This(), terminal: sym.Terminals.Id, nonterminal: sym.Nonterminals.Id) Error!?ShiftReduceDecision {}
+//     pub fn resolveReduceReduce(self: *@This(), nonterminals: [2]sym.Nonterminals.Id) Error!?u1 {}
 // };
 
 /// The final conflict resolver interface
@@ -473,18 +482,18 @@ pub const Resolver = struct {
     }
 
     /// Potentially relabelled nt
-    fn nt(self: @This(), x: u32) u32 {
+    fn nt(self: @This(), x: sym.Nonterminals.Id) sym.Nonterminals.Id {
         if (self.relabeling) |r| {
             return r.map(x);
         }
         return x;
     }
 
-    pub fn resolveShiftReduce(self: *@This(), terminal: u32, nonterminal: u32) Error!?ShiftReduceDecision {
+    pub fn resolveShiftReduce(self: *@This(), terminal: sym.Terminals.Id, nonterminal: sym.Nonterminals.Id) Error!?ShiftReduceDecision {
         const key: ShiftReduceKey = .{ .nt = self.nt(nonterminal), .t = terminal };
         return self.sr.get(key);
     }
-    pub fn resolveReduceReduce(self: *@This(), nonterminals: [2]u32) Error!?u1 {
+    pub fn resolveReduceReduce(self: *@This(), nonterminals: [2]sym.Nonterminals.Id) Error!?u1 {
         if (self.rr) |rr|
             return rr.interface().query(self.nt(nonterminals[0]), self.nt(nonterminals[1]));
         return null;

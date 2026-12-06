@@ -90,10 +90,13 @@ inline fn atomList(allocator: std.mem.Allocator, args: anytype) std.mem.Allocato
     return ans;
 }
 
+/// Determines max # of productions (~65535)
+const ProdSize = u16;
+
 const ProductionManager = struct {
     l: std.ArrayList(std.ArrayList([]Atom)),
     allocator: std.mem.Allocator,
-    n_prods: u32 = 0,
+    n_prods: ProdSize = 0,
 
     pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
         var ans: @This() = .{
@@ -192,7 +195,7 @@ pub fn main(init: std.process.Init) !void {
         \\}};
         \\pub const meta_productions: cfg.CfgProductions = .{{
         \\.count = {},
-        \\.lhs = &[_]u32{{
+        \\.lhs = &[_]sym.Nonterminals.Id{{
     , .{ enumSize(Nt), total_nts, pm.n_prods }); // End .nonterminals
     for (pm.l.items, 0..) |all_rhs, i| {
         for (0..all_rhs.items.len) |_| {
@@ -201,10 +204,10 @@ pub fn main(init: std.process.Init) !void {
     }
     try writer.writeAll(
         \\},
-        \\.pact = &[_]u32{
+        \\.pact = &[_]cfg.CfgProductions.Id{
     );
     {
-        var i: u32 = 0;
+        var i: ProdSize = 0;
         for (pm.l.items) |all_rhs| {
             try writer.print("{},", .{i});
             i += @intCast(all_rhs.items.len);

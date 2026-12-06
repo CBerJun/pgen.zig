@@ -5,6 +5,7 @@ const Lr0ConflictHandler = @import("./conflict_handler.zig").Lr0ConflictHandler;
 const common = @import("./common.zig");
 const non_lr0 = @import("./non_lr0.zig");
 const sym = @import("../sym.zig");
+const cfg = @import("../cfg.zig");
 
 /// Specialized `ActionHandler(void)`.
 fn ActionHandlerNoConflict(comptime StateId: type) type {
@@ -29,7 +30,7 @@ fn ActionHandlerNoConflict(comptime StateId: type) type {
             /// The actual action row.
             row: ?non_lr0.ActionRow(StateId),
 
-            pub fn init(allocator: std.mem.Allocator, num_terminals: u32) std.mem.Allocator.Error!@This() {
+            pub fn init(allocator: std.mem.Allocator, num_terminals: sym.Terminals.Id) std.mem.Allocator.Error!@This() {
                 const occupied = try std.DynamicBitSetUnmanaged.initEmpty(allocator, num_terminals);
                 errdefer occupied.deinit(allocator);
                 return .{
@@ -95,7 +96,7 @@ fn ActionHandlerNoConflict(comptime StateId: type) type {
             try self.potentialEndOfPreviousRow(allocator);
             self.current_row.beginRow();
         }
-        pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: StateId) ActionError!void {
+        pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: sym.Terminals.Id, new_state: StateId) ActionError!void {
             if (self.current_row.occupied.isSet(terminal)) {
                 // We have to find the reduce rule that is in conflict
                 const reduce = self.current_row.row.?.searchForReduce(terminal).?;
@@ -106,7 +107,7 @@ fn ActionHandlerNoConflict(comptime StateId: type) type {
             self.current_row.occupied.set(terminal);
             try self.current_row.row.?.shifts.append(allocator, .{ .terminal = terminal, .new_state = new_state });
         }
-        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: u32) ActionError!void {
+        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: cfg.CfgProductions.Id) ActionError!void {
             { // Conflict detection
                 var row_copy = try self.current_row.occupied.clone(allocator);
                 defer row_copy.deinit(allocator);
@@ -122,10 +123,10 @@ fn ActionHandlerNoConflict(comptime StateId: type) type {
                 }
             }
             const n_lookaheads = terminals.count();
-            var lookaheads = try allocator.alloc(u32, n_lookaheads);
+            var lookaheads = try allocator.alloc(sym.Terminals.Id, n_lookaheads);
             errdefer allocator.free(lookaheads);
             var it = terminals.iterator(.{});
-            var i: u32 = 0;
+            var i: sym.Terminals.Id = 0;
             while (it.next()) |terminal| {
                 lookaheads[i] = @intCast(terminal);
                 i += 1;
@@ -180,7 +181,8 @@ pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) ty
             /// For which state is this?
             state: StateId,
             /// Index in `row.reduces` for that state's `ActionRow(StateId)`.
-            group_index: u32,
+            /// Capped by number of columns i.e. number of terminals.
+            group_index: sym.Terminals.Id,
         };
         /// An ACTION row being built (corresponds to current state).
         const BuildingActionRow = struct {
@@ -192,13 +194,13 @@ pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) ty
             /// many have been inited.
             raw_reduces: std.ArrayList(ReduceGroup),
             /// Actual length of `raw_reduces` with contents.
-            reduce_len: u32,
+            reduce_len: sym.Terminals.Id,
 
             /// Similar to `GroupedReduce` but allows efficient modification on
             /// `.lookaheads` (for conflict resolution).
             const ReduceGroup = struct {
                 /// Production ID used to reduce.
-                production: u32,
+                production: cfg.CfgProductions.Id,
                 /// We can't do ArrayList because we want efficient random removal.
                 /// A BBST works here but that's kind of expensive in constant. In
                 /// the end I decided we should just keep bitset from upstream
@@ -225,7 +227,7 @@ pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) ty
                 self.raw_reduces.deinit(allocator);
             }
 
-            pub fn addReduce(self: *@This(), allocator: std.mem.Allocator, production: u32, lookaheads: std.DynamicBitSetUnmanaged) std.mem.Allocator.Error!void {
+            pub fn addReduce(self: *@This(), allocator: std.mem.Allocator, production: cfg.CfgProductions.Id, lookaheads: std.DynamicBitSetUnmanaged) std.mem.Allocator.Error!void {
                 if (self.reduce_len == self.raw_reduces.items.len) {
                     // If not enough space, allocate new
                     // initEmpty is not important (bits can be undefined)
@@ -247,7 +249,7 @@ pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) ty
                 self.reduce_len -= 1;
             }
 
-            pub fn getReduce(self: @This(), index: u32) *ReduceGroup {
+            pub fn getReduce(self: @This(), index: sym.Terminals.Id) *ReduceGroup {
                 return &self.raw_reduces.items[index];
             }
 
@@ -257,7 +259,7 @@ pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) ty
                 var reduces_slice = try allocator.alloc(non_lr0.GroupedReduces, self.reduce_len);
                 errdefer allocator.free(reduces_slice);
                 const reduces: std.ArrayList(non_lr0.GroupedReduces) = .fromOwnedSlice(reduces_slice);
-                var i: u32 = 0;
+                var i: sym.Terminals.Id = 0;
                 errdefer {
                     for (0..i) |j| {
                         allocator.free(reduces_slice[j].lookaheads);
@@ -265,10 +267,10 @@ pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) ty
                 }
                 while (i < self.reduce_len) : (i += 1) {
                     const raw = self.raw_reduces.items[i];
-                    var lookaheads = try allocator.alloc(u32, raw.lookaheads.count());
+                    var lookaheads = try allocator.alloc(sym.Terminals.Id, raw.lookaheads.count());
                     errdefer allocator.free(lookaheads);
                     var it = raw.lookaheads.iterator(.{});
-                    var j: u32 = 0;
+                    var j: sym.Terminals.Id = 0;
                     while (it.next()) |lookahead| {
                         lookaheads[j] = @intCast(lookahead);
                         j += 1;
@@ -334,10 +336,10 @@ pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) ty
         }
         // Remember reduce callbacks get called prior to shift callbacks for
         // any given state.
-        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: u32) ActionError!void {
+        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: cfg.CfgProductions.Id) ActionError!void {
             const state: StateId = @intCast(self.action_table.items.len);
             var it = terminals.iterator(.{});
-            const group_index: u32 = self.current_row.reduce_len;
+            const group_index = self.current_row.reduce_len;
             try self.current_row.addReduce(allocator, production, terminals);
             var won_at_least_once = false;
             while (it.next()) |terminal| {
@@ -376,7 +378,7 @@ pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) ty
                 self.current_row.popReduce();
             }
         }
-        pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: StateId) ActionError!void {
+        pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: sym.Terminals.Id, new_state: StateId) ActionError!void {
             const state: StateId = @intCast(self.action_table.items.len);
             // Check for conflict
             // The shift action does not go into the lazy array at all since

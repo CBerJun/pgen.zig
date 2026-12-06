@@ -157,16 +157,16 @@ pub fn cstToEbnf(
     rr_resolver_tag: cr.RRResolverTag,
 ) (SemanticError || std.mem.Allocator.Error)!struct { sym.SymbolSpec, ast.EbnfProductions, sym.DiagnosticInfo, ?cr.Resolver } {
     // Pass 1: Collect terminals and nonterminals
-    var named_terminals_map: std.StringHashMapUnmanaged(u32) = .empty;
+    var named_terminals_map: std.StringHashMapUnmanaged(sym.Terminals.Id) = .empty;
     defer named_terminals_map.deinit(scrap_allocator); // Strings are borrowed
-    var literal_terminals_map: std.StringHashMapUnmanaged(std.StringHashMapUnmanaged(u32)) = .empty; // {suffix: {content: id}}
+    var literal_terminals_map: std.StringHashMapUnmanaged(std.StringHashMapUnmanaged(sym.Terminals.Id)) = .empty; // {suffix: {content: id}}
     defer {
         var it = literal_terminals_map.valueIterator();
         while (it.next()) |m|
             m.deinit(scrap_allocator);
         literal_terminals_map.deinit(scrap_allocator);
     }
-    var nonterminals_map: std.StringHashMapUnmanaged(u32) = .empty;
+    var nonterminals_map: std.StringHashMapUnmanaged(sym.Nonterminals.Id) = .empty;
     defer nonterminals_map.deinit(scrap_allocator);
     var grammar_it = cst.internal.iteratorOf(.grammar);
     grammar_it.eatToken().assertTag(.@"k.tokens");
@@ -245,7 +245,7 @@ pub fn cstToEbnf(
 
     // Production list
     const grammar_it_production_start = grammar_it.saveState();
-    var node_forming_nt_count: u32 = 0;
+    var node_forming_nt_count: sym.Nonterminals.Id = 0;
     while (grammar_it.next()) |production_node| {
         var production_it = production_node.internal.iteratorOf(.production);
         const qualifier_node = production_it.eatNt();
@@ -367,7 +367,7 @@ pub fn cstToEbnf(
     var sym_diagnostic = try sym.DiagnosticInfo.init(sym_diagnostic_allocator, nonterminal_count - node_forming_nt_count);
     errdefer sym_diagnostic.deinit();
     {
-        var ids: [2]u32 = .{ 0, node_forming_nt_count };
+        var ids: [2]sym.Nonterminals.Id = .{ 0, node_forming_nt_count };
         var it = nonterminals_map.iterator();
         while (it.next()) |entry| {
             // Remember `nonterminals_map` values store
@@ -403,9 +403,9 @@ pub fn cstToEbnf(
         );
     }
     // Label literal terminals
-    var terminal_id: u32 = 0;
+    var terminal_id: sym.Terminals.Id = 0;
     var literal_collections = try symbol_allocator.alloc(sym.LiteralCollection, literal_terminals_map.size);
-    var literal_terminal_i: u32 = 0;
+    var literal_terminal_i: usize = 0;
     errdefer {
         for (literal_collections[0..literal_terminal_i]) |collection| {
             // `collection` must be a completely-built collection
@@ -425,7 +425,7 @@ pub fn cstToEbnf(
             const map = entry.value_ptr.*;
             const literals = try symbol_allocator.alloc([]u8, map.size);
             collection.literals = literals;
-            var literal_terminal_j: u32 = 0;
+            var literal_terminal_j: sym.Terminals.Id = 0; // not an ID, but value can't exceed total terminals
             errdefer {
                 for (literals[0..literal_terminal_j]) |literal|
                     symbol_allocator.free(literal);
@@ -443,7 +443,7 @@ pub fn cstToEbnf(
     }
     // Label named terminals
     const named_terminals = try symbol_allocator.alloc([]u8, named_terminals_map.size);
-    var named_terminals_i: u32 = 0;
+    var named_terminals_i: sym.Terminals.Id = 0; // not an ID, but size can't exceed total terminals
     errdefer {
         for (named_terminals[0..named_terminals_i]) |slice|
             symbol_allocator.free(slice);
@@ -706,13 +706,13 @@ fn fatalAt(aggregator: *diagnostic.Aggregator, token: *const psr.Token, comptime
 
 // Manages terminals/nonterminals during cst2ast.
 const SymbolManager = struct {
-    named_terminals_map: *const std.StringHashMapUnmanaged(u32),
-    literal_terminals_map: *const std.StringHashMapUnmanaged(std.StringHashMapUnmanaged(u32)),
-    nonterminals_map: *const std.StringHashMapUnmanaged(u32),
+    named_terminals_map: *const std.StringHashMapUnmanaged(sym.Terminals.Id),
+    literal_terminals_map: *const std.StringHashMapUnmanaged(std.StringHashMapUnmanaged(sym.Terminals.Id)),
+    nonterminals_map: *const std.StringHashMapUnmanaged(sym.Nonterminals.Id),
 
     pub const ResolvedId = union(enum) {
-        terminal: u32,
-        nonterminal: u32,
+        terminal: sym.Terminals.Id,
+        nonterminal: sym.Nonterminals.Id,
     };
 
     /// Resolve an identifier
@@ -738,7 +738,7 @@ const SymbolManager = struct {
     }
 
     /// Resolve a literal token (suffixed string); return terminal ID
-    pub fn resolveLiteral(self: @This(), content: []const u8, suffix: []const u8) ?u32 {
+    pub fn resolveLiteral(self: @This(), content: []const u8, suffix: []const u8) ?sym.Terminals.Id {
         if (self.literal_terminals_map.get(suffix)) |hashmap| {
             if (hashmap.get(content)) |tid| {
                 return tid;
@@ -747,7 +747,7 @@ const SymbolManager = struct {
         return null;
     }
 
-    pub fn resolveLiteralToken(self: @This(), token: *const psr.Token) ?u32 {
+    pub fn resolveLiteralToken(self: @This(), token: *const psr.Token) ?sym.Terminals.Id {
         return self.resolveLiteral(token.payload.str.content, token.payload.str.suffix);
     }
 };

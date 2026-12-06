@@ -81,8 +81,8 @@ const AstToCfg = struct {
 
     allocator: std.mem.Allocator,
     scrap_allocator: std.mem.Allocator,
-    epoch: u32,
-    aux_nt: u32,
+    epoch: ast.ExprPool.Epoch,
+    aux_nt: sym.Nonterminals.Id,
     pm: ProductionsManager,
     /// Stack for pass 2.
     stack: std.ArrayList(Frame),
@@ -96,7 +96,7 @@ const AstToCfg = struct {
         expr: *const ast.Expr,
         i: usize,
         /// Target nonterminal to receive this expression.
-        target: u32,
+        target: sym.Nonterminals.Id,
     };
 
     pub fn init(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) @This() {
@@ -166,7 +166,7 @@ const AstToCfg = struct {
     }
 
     /// Expect `target` already assigned to in the result `pm` after visiting.
-    fn push(self: *@This(), node: *const ast.Expr, target: u32) std.mem.Allocator.Error!void {
+    fn push(self: *@This(), node: *const ast.Expr, target: sym.Nonterminals.Id) std.mem.Allocator.Error!void {
         return switch (node.*) {
             .terminal => |t| self.pm.add(target, &.{.{ .terminal = t }}),
             .nonterminal => |nt| self.pm.add(target, &.{.{ .nonterminal = nt }}),
@@ -206,7 +206,7 @@ const AstToCfg = struct {
     }
 
     /// `getSymbol(rhs)` must be available.
-    fn addProductionByAux(self: *@This(), lhs: u32, rhs: *const ast.Expr) std.mem.Allocator.Error!void {
+    fn addProductionByAux(self: *@This(), lhs: sym.Nonterminals.Id, rhs: *const ast.Expr) std.mem.Allocator.Error!void {
         return self.pm.add(lhs, &.{self.getSymbol(rhs)});
     }
 
@@ -214,7 +214,7 @@ const AstToCfg = struct {
         return self.stack.append(self.scrap_allocator, .{ .expr = frame.expr, .i = frame.i + 1, .target = frame.target });
     }
 
-    fn processEbnfProduction(self: *@This(), lhs: u32, rhs: *const ast.Expr) std.mem.Allocator.Error!void {
+    fn processEbnfProduction(self: *@This(), lhs: sym.Nonterminals.Id, rhs: *const ast.Expr) std.mem.Allocator.Error!void {
         if (rhs.* == .epsilon) {
             try self.pm.add(lhs, &.{});
             return;
@@ -349,19 +349,19 @@ const AstToCfg = struct {
         try self.removeUseless();
         const productions = try self.pm.productions.toOwnedSlice(self.allocator);
         errdefer self.allocator.free(productions);
-        const total_productions: u32 = @intCast(productions.len);
+        const total_productions: cfg.CfgProductions.Id = @intCast(productions.len);
         const production_lhs = try self.pm.production_lhs.toOwnedSlice(self.allocator);
         errdefer self.allocator.free(production_lhs);
         std.debug.assert(total_productions == production_lhs.len);
-        const production_pact = try self.allocator.alloc(u32, self.aux_nt);
+        const production_pact = try self.allocator.alloc(cfg.CfgProductions.Id, self.aux_nt);
         errdefer self.allocator.free(production_pact);
         // Now onto sorting
         const SortContext = struct {
-            production_lhs: [*]u32,
+            production_lhs: [*]sym.Nonterminals.Id,
             productions: [*][]cfg.Symbol,
 
             pub fn swap(this: @This(), i: usize, j: usize) void {
-                std.mem.swap(u32, &this.production_lhs[i], &this.production_lhs[j]);
+                std.mem.swap(sym.Nonterminals.Id, &this.production_lhs[i], &this.production_lhs[j]);
                 std.mem.swap([]cfg.Symbol, &this.productions[i], &this.productions[j]);
             }
             pub fn lessThan(this: @This(), i: usize, j: usize) bool {
@@ -373,7 +373,7 @@ const AstToCfg = struct {
             .productions = productions.ptr,
         });
         // Now build pact by a single traversal of `production_lhs`.
-        var prev_nt: u32 = std.math.maxInt(u32);
+        var prev_nt: sym.Nonterminals.Id = std.math.maxInt(sym.Nonterminals.Id);
         for (production_lhs, 0..) |nt, i| {
             if (prev_nt != nt) {
                 @memset(production_pact[prev_nt +% 1 .. nt + 1], @intCast(i));
@@ -419,11 +419,11 @@ const AstToCfg = struct {
             // many times). We keep marking nts as productive as long as there
             // exists a production with unresolved nt count = 0.
             // How many unresolved nts still on RHS of each rule?
-            var count = try self.scrap_allocator.alloc(u32, n_rules);
+            var count = try self.scrap_allocator.alloc(cfg.CfgProductions.RhsSize, n_rules);
             defer self.scrap_allocator.free(count);
             @memset(count, 0);
             // What rules used each nt?
-            var uses = try self.scrap_allocator.alloc(std.ArrayList(u32), n_nts);
+            var uses = try self.scrap_allocator.alloc(std.ArrayList(cfg.CfgProductions.Id), n_nts);
             @memset(uses, .empty);
             defer {
                 for (uses) |*row|
@@ -444,7 +444,7 @@ const AstToCfg = struct {
                 }
             }
             // Now we can do a work list to DFS while marking productive nts/rules
-            var stack: std.ArrayList(u32) = .empty; // Stack of rule IDs
+            var stack: std.ArrayList(cfg.CfgProductions.Id) = .empty;
             defer stack.deinit(self.scrap_allocator);
             // Populate with already productive productions (no nonterminal
             // on RHS at all).
@@ -484,7 +484,7 @@ const AstToCfg = struct {
         defer reachable.deinit(self.scrap_allocator);
         {
             // For each nt, all productions that have it as lhs:
-            var defs = try self.scrap_allocator.alloc(std.ArrayList(u32), n_nts);
+            var defs = try self.scrap_allocator.alloc(std.ArrayList(cfg.CfgProductions.Id), n_nts);
             @memset(defs, .empty);
             defer {
                 for (defs) |*row|
@@ -503,7 +503,7 @@ const AstToCfg = struct {
             // considered unreachable (and therefore everything is unreachable).
             if (nt_productive.isSet(entry_nt)) {
                 // DFS starting from entry to mark used nts as reachable.
-                var stack: std.ArrayList(u32) = .empty; // Stack of nts
+                var stack: std.ArrayList(sym.Nonterminals.Id) = .empty;
                 defer stack.deinit(self.scrap_allocator);
                 try stack.append(self.scrap_allocator, entry_nt);
                 reachable.set(entry_nt);
@@ -571,7 +571,7 @@ const AstToCfg = struct {
             // that (build a prefix sum array). The `conflict_resolver` may need
             // to retain it.
             const psa_allocator = if (self.conflict_resolver) |x| x.relabeling_allocator else self.scrap_allocator;
-            var psa = try psa_allocator.alloc(u32, non_node_forming_cnt);
+            var psa = try psa_allocator.alloc(sym.Nonterminals.Id, non_node_forming_cnt); // Not nt id, but value capped by max # of nts
             var psa_owned = true;
             defer if (psa_owned) psa_allocator.free(psa);
             @memset(psa, 0);
@@ -620,7 +620,7 @@ const AstToCfg = struct {
             // Each node moves towards the front of list by the number in `psa`.
             if (self.sym_diagnostic) |sd| {
                 const n = sd.nodeless_nt_names.len;
-                var n_user_deleted: u32 = 0;
+                var n_user_deleted: sym.Nonterminals.Id = 0;
                 for (0..n) |i| {
                     const nt = i + node_forming_cnt;
                     const orig = &sd.nodeless_nt_names[i];
@@ -654,7 +654,7 @@ const AstToCfg = struct {
 const ProductionsManager = struct {
     allocator: std.mem.Allocator,
     productions: std.ArrayList([]cfg.Symbol) = .empty,
-    production_lhs: std.ArrayList(u32) = .empty,
+    production_lhs: std.ArrayList(sym.Nonterminals.Id) = .empty,
 
     pub fn deinit(self: *@This()) void {
         for (self.productions.items) |production|
@@ -665,14 +665,14 @@ const ProductionsManager = struct {
     }
 
     /// `rhs` is intended to be a static array.
-    pub fn add(self: *@This(), lhs: u32, rhs: []const cfg.Symbol) std.mem.Allocator.Error!void {
+    pub fn add(self: *@This(), lhs: sym.Nonterminals.Id, rhs: []const cfg.Symbol) std.mem.Allocator.Error!void {
         const slice = try self.allocator.dupe(cfg.Symbol, rhs);
         errdefer self.allocator.free(slice);
         try self.addSlice(lhs, slice);
     }
 
     /// `rhs` must be owned by `self.allocator`.
-    pub fn addSlice(self: *@This(), lhs: u32, rhs: []cfg.Symbol) std.mem.Allocator.Error!void {
+    pub fn addSlice(self: *@This(), lhs: sym.Nonterminals.Id, rhs: []cfg.Symbol) std.mem.Allocator.Error!void {
         try self.production_lhs.append(self.allocator, lhs);
         errdefer _ = self.production_lhs.pop();
         try self.productions.append(self.allocator, rhs);

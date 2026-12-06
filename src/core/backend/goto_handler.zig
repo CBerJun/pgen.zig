@@ -17,7 +17,7 @@ pub fn SwitchGotoHandler(comptime StateId: type) type {
         /// A single cell in a GOTO table
         const Entry = struct {
             /// On seeing this nonterminal...
-            nonterminal: u32,
+            nonterminal: sym.Nonterminals.Id,
             /// Transition to this new state.
             new_state: StateId,
         };
@@ -32,7 +32,7 @@ pub fn SwitchGotoHandler(comptime StateId: type) type {
             self.num_states += 1;
             try self.goto_table.append(allocator, .empty);
         }
-        pub fn goto(self: *@This(), allocator: std.mem.Allocator, nt: u32, state: StateId) std.mem.Allocator.Error!void {
+        pub fn goto(self: *@This(), allocator: std.mem.Allocator, nt: sym.Nonterminals.Id, state: StateId) std.mem.Allocator.Error!void {
             const row = &self.goto_table.items[self.goto_table.items.len - 1];
             try row.append(allocator, .{ .nonterminal = nt, .new_state = state });
         }
@@ -113,7 +113,7 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
         fn currentState(self: @This()) StateId {
             return self.new_state_count - 1;
         }
-        pub fn goto(self: *@This(), allocator: std.mem.Allocator, nt: u32, state: StateId) std.mem.Allocator.Error!void {
+        pub fn goto(self: *@This(), allocator: std.mem.Allocator, nt: sym.Nonterminals.Id, state: StateId) std.mem.Allocator.Error!void {
             try self.table[nt].append(allocator, .{ .state = self.currentState(), .new_state = state });
         }
 
@@ -178,11 +178,11 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
             defer t_packed_filled.deinit(allocator);
             // Pack the rows into tables
             // First sort rows
-            const SortEntry = packer_common.PackerSortEntry(u32, StateId);
+            const SortEntry = packer_common.PackerSortEntry(sym.Nonterminals.Id, StateId);
             var sort_entries = try allocator.alloc(SortEntry, num_nts);
             defer allocator.free(sort_entries);
             for (self.table, 0..) |row, i| {
-                const nt: u32 = @intCast(i);
+                const nt: sym.Nonterminals.Id = @intCast(i);
                 sort_entries[nt] = if (row.items.len == 0) .noException(nt) else blk: {
                     var min: StateId = std.math.maxInt(StateId);
                     var max: StateId = 0;
@@ -202,7 +202,7 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
             // Now pack them in according to that order.
             var low_zero: usize = 0; // Lowest unoccupied index in packed, a nonnegative `Offset`
             var max_nonnegative_base: Offset = 0; // Nonnegative
-            var row_map: std.HashMapUnmanaged(u32, void, packer_common.RowHashContext(MaterializedRow, StateId), std.hash_map.default_max_load_percentage) = .empty;
+            var row_map: std.HashMapUnmanaged(sym.Nonterminals.Id, void, packer_common.RowHashContext(MaterializedRow, StateId), std.hash_map.default_max_load_percentage) = .empty;
             defer row_map.deinit(allocator);
             var prev_sort_entry = sort_entries[0];
             var materialized_rows = try packer_common.MaterializedRows(MaterializedRow, StateId).init(allocator, num_nts);

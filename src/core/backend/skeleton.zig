@@ -155,7 +155,7 @@ pub const ParserSkeleton = struct {
 
         try self.z.writeLine("pub const literal_map = struct {");
         self.z.indent(); // struct literal_map
-        var terminal_id: u32 = 0;
+        var terminal_id: sym.Terminals.Id = 0;
         for (symbol_spec.terminals.literal) |collection| {
             try self.z.writeIndent();
             try self.z.out.writeAll("pub const ");
@@ -181,7 +181,7 @@ pub const ParserSkeleton = struct {
         // There is at least 1 node forming nt: the entry
         try self.z.printLine(
             "pub const Nonterminal = enum(u{}) {{",
-            .{std.math.log2_int_ceil(u32, symbol_spec.nonterminals.node_forming_count)},
+            .{std.math.log2_int_ceil(sym.Nonterminals.Id, symbol_spec.nonterminals.node_forming_count)},
         );
         self.z.indent(); // enum Nonterminal
         for (symbol_spec.nonterminals.names[0..symbol_spec.nonterminals.node_forming_count]) |name| {
@@ -381,16 +381,16 @@ pub const ParserSkeleton = struct {
             \\};
             \\
         );
-        const production_bits = if (productions.count == 0) 0 else std.math.log2_int_ceil(u32, productions.count);
+        const production_bits = if (productions.count == 0) 0 else std.math.log2_int_ceil(cfg.CfgProductions.Id, productions.count);
         try self.z.printLine("const ProductionSize = u{};", .{production_bits});
         try self.z.printLine("const NtSize = u{};", .{self.ntBits(symbol_spec)});
         {
-            var max_len: u32 = 0;
+            var max_len: cfg.CfgProductions.RhsSize = 0;
             for (productions.rhs[0..productions.count]) |rhs| {
-                max_len = @max(max_len, @as(u32, @intCast(rhs.len)));
+                max_len = @max(max_len, @as(cfg.CfgProductions.RhsSize, @intCast(rhs.len)));
             }
             // Note the +1:
-            const rhs_len_size = if (max_len == 0) 0 else std.math.log2_int_ceil(u32, max_len + 1);
+            const rhs_len_size = if (max_len == 0) 0 else std.math.log2_int_ceil(cfg.CfgProductions.RhsSize, max_len + 1);
             try self.z.printLine("const RhsLenSize = u{};", .{rhs_len_size});
         }
         try self.z.writeNewline();
@@ -544,12 +544,12 @@ pub const ParserSkeleton = struct {
 
     pub fn tagBackingIntBits(_: @This(), symbol_spec: *const sym.SymbolSpec) u16 {
         // There is at least 1 terminal: the end-of-input
-        return std.math.log2_int_ceil(u32, symbol_spec.terminals.count);
+        return std.math.log2_int_ceil(sym.Terminals.Id, symbol_spec.terminals.count);
     }
 
     pub fn ntBits(_: @This(), symbol_spec: *const sym.SymbolSpec) u16 {
         // There is at least 1 nonterminal: the entry
-        return std.math.log2_int_ceil(u32, symbol_spec.nonterminals.count);
+        return std.math.log2_int_ceil(sym.Nonterminals.Id, symbol_spec.nonterminals.count);
     }
 
     pub fn stateBits(_: @This(), num_states: usize) std.math.Log2IntCeil(usize) {
@@ -557,7 +557,7 @@ pub const ParserSkeleton = struct {
         return std.math.log2_int_ceil(usize, num_states);
     }
 
-    pub fn writeReduceAction(self: @This(), prod_id: u32) std.Io.Writer.Error!void {
+    pub fn writeReduceAction(self: @This(), prod_id: cfg.CfgProductions.Id) std.Io.Writer.Error!void {
         try self.z.out.print(".{{.reduce = {}}}", .{prod_id});
     }
 

@@ -143,7 +143,7 @@ pub fn MaterializedRows(comptime MaterializedRow: type, comptime RowSize: type) 
 /// (traditional) LR-family algorithms. A consumer must implement a `PackerBackend`
 /// supporting the following:
 /// ```zig
-/// const StateId = u32; // type of unsigned to store a state ID
+/// const StateId = uNN; // type of unsigned int to store a state ID
 /// const ExceptionIterator = struct {
 ///     fn next(self: *@This()) ?Packer(PackerBackend).ActionEntry
 /// };
@@ -184,9 +184,10 @@ pub fn Packer(comptime Backend: type) type {
 
         const OffsetSet = struct {
             bitset: GrowingBitset,
-            preallocate_n: u32,
+            /// Bounded by # of terminals.
+            preallocate_n: sym.Terminals.Id,
 
-            fn init(allocator: std.mem.Allocator, preallocate_n: u32) std.mem.Allocator.Error!@This() {
+            fn init(allocator: std.mem.Allocator, preallocate_n: sym.Terminals.Id) std.mem.Allocator.Error!@This() {
                 const bitset = try GrowingBitset.initZeroes(allocator, preallocate_n);
                 errdefer bitset.deinit(allocator);
                 return .{ .bitset = bitset, .preallocate_n = preallocate_n };
@@ -250,7 +251,7 @@ pub fn Packer(comptime Backend: type) type {
             /// State number
             shift: Backend.StateId,
             /// Rule ID
-            reduce: u32,
+            reduce: cfg.CfgProductions.Id,
             accept,
             reject,
 
@@ -279,11 +280,11 @@ pub fn Packer(comptime Backend: type) type {
         /// An entry in the compact `action` array
         pub const ActionEntry = struct {
             action: CompactAction,
-            /// The expected terminal/lookahead. If equals `empty` means unoccupied
-            /// cell; `action` is undefined in that case.
-            check: u32,
+            /// The expected terminal/lookahead, or `empty_check` if the cell is
+            /// unoccupied; `action` is undefined in that case.
+            check: sym.Terminals.Id,
 
-            const empty_check = std.math.maxInt(u32);
+            const empty_check = std.math.maxInt(sym.Terminals.Id);
             const empty: @This() = .{
                 .action = undefined,
                 .check = empty_check,
@@ -314,10 +315,10 @@ pub fn Packer(comptime Backend: type) type {
             }
 
             /// `num_columns` must be equal to number of columns for this state.
-            fn init(allocator: std.mem.Allocator, default: CompactAction, exc_it: *Backend.ExceptionIterator, num_columns: u32) std.mem.Allocator.Error!@This() {
+            fn init(allocator: std.mem.Allocator, default: CompactAction, exc_it: *Backend.ExceptionIterator, num_columns: sym.Terminals.Id) std.mem.Allocator.Error!@This() {
                 var exceptions = try allocator.alloc(ActionEntry, num_columns);
                 errdefer allocator.free(exceptions);
-                var i: u32 = 0;
+                var i: sym.Terminals.Id = 0;
                 while (exc_it.next()) |entry| {
                     exceptions[i] = entry;
                     i += 1;
@@ -358,7 +359,7 @@ pub fn Packer(comptime Backend: type) type {
             }
         };
 
-        const SortEntry = PackerSortEntry(Backend.StateId, u32);
+        const SortEntry = PackerSortEntry(Backend.StateId, sym.Terminals.Id);
 
         pub fn makePack(self: *@This()) (std.mem.Allocator.Error || Backend.QueryError)!void {
             // Collect basic info on each row (first pass)

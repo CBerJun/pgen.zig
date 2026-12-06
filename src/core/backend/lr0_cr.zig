@@ -66,16 +66,16 @@ pub fn Lr0Backend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             try self.goto_handler.newState(self.allocator);
             self.conflict_handler.beginState();
         }
-        pub fn goto(self: *@This(), nt: u32, state: lr0_core.InternedStates.Id) Error!void {
+        pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: lr0_core.InternedStates.Id) Error!void {
             try self.goto_handler.goto(self.allocator, nt, state);
         }
         pub fn acceptOnEoi(self: *@This()) Error!void {
             try self.action_handler.acceptOnEoi(self.allocator);
         }
-        pub fn shift(self: *@This(), terminal: u32, state: lr0_core.InternedStates.Id) Error!void {
+        pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: lr0_core.InternedStates.Id) Error!void {
             try self.action_handler.shift(self.allocator, terminal, state);
         }
-        pub fn reduce(self: *@This(), production: u32) Error!void {
+        pub fn reduce(self: *@This(), production: cfg.CfgProductions.Id) Error!void {
             // In LR(0), if there's reduce you reduce for all lookaheads. We
             // don't immediately list all terminals to leave optimization
             // opportunity to the action handler.
@@ -104,11 +104,11 @@ pub fn Lr0Backend(comptime ConflictResolver: type, comptime GotoHandler: type) t
 /// A row in a LR(0) ACTION table, with conflict resolution.
 const ActionRow = struct {
     /// By default, reduce using this production; reject if `reject`
-    opt_reduce: u32,
+    opt_reduce: cfg.CfgProductions.Id,
     /// Shift/Accept based on upcoming terminal
     shifts: std.ArrayList(common.ShiftCell(lr0_core.InternedStates.Id)),
 
-    const reject = std.math.maxInt(u32);
+    const reject = std.math.maxInt(cfg.CfgProductions.Id);
 
     /// An empty row always rejects
     const empty: @This() = .{ .opt_reduce = reject, .shifts = .empty };
@@ -156,7 +156,7 @@ fn ActionHandler(comptime ConflictResolver: type) type {
         }
         // Remember reduce callbacks get called prior to shift callbacks for
         // any given state.
-        fn reduce(self: *@This(), allocator: std.mem.Allocator, production: u32) ActionError!void {
+        fn reduce(self: *@This(), allocator: std.mem.Allocator, production: cfg.CfgProductions.Id) ActionError!void {
             _ = allocator;
             const row = self.currentRow();
             if (row.opt_reduce != ActionRow.reject and try self.conflict_handler.onReduceReduce(production, row.opt_reduce, null) == 1) {
@@ -164,7 +164,7 @@ fn ActionHandler(comptime ConflictResolver: type) type {
             }
             row.opt_reduce = production;
         }
-        fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: u32, new_state: lr0_core.InternedStates.Id) ActionError!void {
+        fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: sym.Terminals.Id, new_state: lr0_core.InternedStates.Id) ActionError!void {
             const row = self.currentRow();
             if (row.opt_reduce != ActionRow.reject and try self.conflict_handler.onShiftReduce(terminal, row.opt_reduce) == .reduce) {
                 return; // The original reduce wins
@@ -178,7 +178,7 @@ fn ActionHandler(comptime ConflictResolver: type) type {
     };
 }
 
-fn writeRowDefault(skeleton: *ParserSkeleton, opt_reduce: u32) std.Io.Writer.Error!void {
+fn writeRowDefault(skeleton: *ParserSkeleton, opt_reduce: cfg.CfgProductions.Id) std.Io.Writer.Error!void {
     if (opt_reduce == ActionRow.reject) {
         try skeleton.z.out.writeAll(".reject");
     } else {
@@ -244,16 +244,17 @@ const ActionPackerBackend = struct {
     /// BORROWED action table
     actions: []ActionRow,
     /// EOI terminal ID
-    eoi: u32,
+    eoi: sym.Terminals.Id,
 
     pub const StateId = lr0_core.InternedStates.Id;
 
     pub const ExceptionIterator = struct {
         row: *const ActionRow,
         /// `eoi` from the owner
-        eoi: u32,
-        /// Next index to return in `.shifts`
-        i: u32 = 0,
+        eoi: sym.Terminals.Id,
+        /// Next index to return in `.shifts`. Value is bounded by column size,
+        /// i.e. number of terminals
+        i: sym.Terminals.Id = 0,
 
         pub fn next(self: *@This()) ?Packer(ActionPackerBackend).ActionEntry {
             if (self.i == self.row.shifts.items.len) {

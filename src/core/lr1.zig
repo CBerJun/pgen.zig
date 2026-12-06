@@ -25,7 +25,7 @@ pub const SuffixFirst = struct {
     /// number of terminals. For now, **augmented items give undefined value**.
     table: []std.DynamicBitSetUnmanaged,
 
-    pub fn init(compact_items: lr0.CompactItems, total_terminals: u32, nullable_per_nonterminal: std.DynamicBitSetUnmanaged, first_of_nonterminal: lr0.DpBasedSets, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+    pub fn init(compact_items: lr0.CompactItems, total_terminals: sym.Terminals.Id, nullable_per_nonterminal: std.DynamicBitSetUnmanaged, first_of_nonterminal: lr0.DpBasedSets, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
         const dp = try allocator.alloc(std.DynamicBitSetUnmanaged, compact_items.totalItems());
         var dp_init_index: usize = 0;
         errdefer {
@@ -153,11 +153,11 @@ pub const InternedStates = struct {
     /// Reverse mapping as planned in struct doc.
     core_to_id: std.HashMapUnmanaged(Id, void, IdHashContext, std.hash_map.default_max_load_percentage),
     /// Number of usize needed for one lookahead set. Length of `lookahead_arena`
-    /// is always a multiple of this.
-    usize_per_lookahead_set: u32,
+    /// is always a multiple of this. Its value is capped by # of terminals.
+    usize_per_lookahead_set: sym.Terminals.Id,
 
-    /// LR(1) state ID type.
-    pub const Id = u32;
+    /// LR(1) state ID type. At least as wide as LR(0)'s state ID type.
+    pub const Id = lr0.InternedStates.Id;
 
     /// `lookahead_sets` is a packed array of bitsets as described above.
     fn hashLr1Item(lr0_core: InternedStates.Id, lookahead_sets: []const std.DynamicBitSetUnmanaged.MaskInt) u64 {
@@ -223,7 +223,7 @@ pub const InternedStates = struct {
         }
     };
 
-    pub fn init(allocator: std.mem.Allocator, lr0_states: *const lr0.InternedStates, num_terminals: u32) @This() {
+    pub fn init(allocator: std.mem.Allocator, lr0_states: *const lr0.InternedStates, num_terminals: sym.Terminals.Id) @This() {
         return .{
             .allocator = allocator,
             .lr0_states = lr0_states,
@@ -231,7 +231,7 @@ pub const InternedStates = struct {
             .lr0_core = .empty,
             .lookahead_offset = .empty,
             .core_to_id = .empty,
-            .usize_per_lookahead_set = std.math.divCeil(u32, num_terminals, @typeInfo(std.DynamicBitSetUnmanaged.MaskInt).int.bits),
+            .usize_per_lookahead_set = std.math.divCeil(sym.Terminals.Id, num_terminals, @as(comptime_int, @typeInfo(std.DynamicBitSetUnmanaged.MaskInt).int.bits)),
         };
     }
 

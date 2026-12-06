@@ -16,10 +16,13 @@ pub const Terminals = struct {
     named: []const []const u8,
     /// Special End of Input terminal. This token must not appear in any
     /// production. The augmented rule (S' -> S $) is implicitly defined.
-    eoi: u32,
+    eoi: Id,
     /// Total terminals. This is redundant but it takes some time to
     /// recompute it. Includes the special End of Input terminal.
-    count: u32,
+    count: Id,
+
+    /// Unsigned int used to hold a terminal ID.
+    pub const Id = u32;
 
     // Terminals are labelled starting from 0 in order they appear in
     // `literal`, then the `named`. `eoi` is always `count - 1`.
@@ -35,18 +38,21 @@ pub const LiteralCollection = struct {
 /// Describe nonterminal alphabet in a CFG/EBNF.
 pub const Nonterminals = struct {
     /// Entry nonterminal. Must be node-forming.
-    entry: u32,
+    entry: Id,
     /// Number of nonterminals
-    count: u32,
+    count: Id,
     /// Number of node-forming nonterminals (those defined by the user and
     /// without `nodeless` qualifier; they form tree nodes in CST). These
     /// nonterminals are always labelled from 0 to this quantity minus 1.
-    node_forming_count: u32,
+    node_forming_count: Id,
     /// Nonterminal names given by user. Length is always `node_forming_count`.
     names: [*]const []const u8,
 
+    /// Unsigned int used to hold a nonterminal ID.
+    pub const Id = u32;
+
     /// Check if a nonterminal is node-forming
-    pub fn isNodeForming(self: @This(), nt: u32) bool {
+    pub fn isNodeForming(self: @This(), nt: Id) bool {
         return nt < self.node_forming_count;
     }
 };
@@ -59,7 +65,7 @@ pub const DiagnosticInfo = struct {
     nodeless_nt_names: [][]const u8,
     allocator: std.mem.Allocator,
 
-    pub fn init(allocator: std.mem.Allocator, nodeless_nt_count: u32) std.mem.Allocator.Error!@This() {
+    pub fn init(allocator: std.mem.Allocator, nodeless_nt_count: Nonterminals.Id) std.mem.Allocator.Error!@This() {
         var self: @This() = .{
             .nodeless_nt_names = &.{},
             .allocator = allocator,

@@ -13,9 +13,9 @@ const cfg = @import("../cfg.zig");
 /// generate more efficient code in the switch prongs.
 pub const GroupedReduces = struct {
     /// Production ID used to reduce.
-    production: u32,
+    production: cfg.CfgProductions.Id,
     /// The lookahead must be one of these.
-    lookaheads: []u32,
+    lookaheads: []sym.Terminals.Id,
 
     pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
         allocator.free(self.lookaheads);
@@ -46,9 +46,9 @@ pub fn ActionRow(comptime StateId: type) type {
         }
 
         /// Inefficient linear scan.
-        pub fn searchForReduce(self: @This(), lookahead: u32) ?u32 {
+        pub fn searchForReduce(self: @This(), lookahead: sym.Terminals.Id) ?cfg.CfgProductions.Id {
             for (self.reduces.items) |reduce_group| {
-                if (std.mem.findScalar(u32, reduce_group.lookaheads, lookahead)) |_| {
+                if (std.mem.findScalar(sym.Terminals.Id, reduce_group.lookaheads, lookahead)) |_| {
                     return reduce_group.production;
                 }
             }
@@ -69,7 +69,7 @@ pub fn actionTableToActionMethodSwitch(comptime StateId: type, symbol_spec: *con
     for (action_table, 0..) |action_row, state| {
         try skeleton.z.writeIndent();
         try skeleton.z.out.print("{} => switch (lookahead) {{", .{state});
-        var terminals_written: u32 = @intCast(action_row.shifts.items.len);
+        var terminals_written = action_row.shifts.items.len;
         for (action_row.shifts.items) |shift_entry| {
             try skeleton.z.out.print("{} => ", .{shift_entry.terminal});
             if (shift_entry.terminal == symbol_spec.terminals.eoi) { // Accept
@@ -93,10 +93,10 @@ pub fn actionTableToActionMethodSwitch(comptime StateId: type, symbol_spec: *con
             try skeleton.z.out.writeAll(" => ");
             try skeleton.writeReduceAction(reduce_group.production);
             try skeleton.z.out.writeAll(", ");
-            terminals_written += @intCast(reduce_group.lookaheads.len);
+            terminals_written += reduce_group.lookaheads.len;
         }
         // Zig disallows extraneous else prong
-        if (terminals_written < (@as(u32, 1) << @intCast(tag_bits))) {
+        if (terminals_written < (@as(usize, 1) << @intCast(tag_bits))) {
             try skeleton.z.out.writeAll("else => .reject");
         }
         try skeleton.z.out.writeAll("},\n");
@@ -132,11 +132,11 @@ fn ActionTablePackerBackend(comptime StateId_: type) type {
         /// For some rows a certain reduce group is a better default than a reject
         /// (if the number of lookaheads in that group is larger than the number of
         /// lookaheads leading to rejection).
-        row_default_reduce: [*]u32,
+        row_default_reduce: [*]cfg.CfgProductions.Id,
         row_default_state: [*]DefaultState,
         /// Indices that are rejects for each row whose default is not reject.
-        /// The entry is undefined iff `row_default_state[*]` is not `.use_reduce`.
-        row_rejects: [*][]u32,
+        /// The entry is defined iff `row_default_state[*]` is `.use_reduce`.
+        row_rejects: [*][]sym.Terminals.Id,
 
         pub const StateId = StateId_;
 
@@ -153,17 +153,19 @@ fn ActionTablePackerBackend(comptime StateId_: type) type {
             /// Corresponding row (borrowed)
             action_row: *const ActionRow(StateId),
             /// EOI token ID from owner
-            eoi: u32,
+            eoi: sym.Terminals.Id,
             /// The reduce rule to exclude, because it's the default
-            exclude_reduce: ?u32,
+            exclude_reduce: ?cfg.CfgProductions.Id,
             /// The rejects to return (borrowed), empty if default is reject
-            rejects: []u32,
+            rejects: []sym.Terminals.Id,
             /// In `shifts`, `reduces` or `row_rejects[*]`?
             stage: enum { shift, reduce, reject } = .shift,
-            /// The next index to return
-            i: u32 = 0,
-            /// Next secondary index to return (for reduce only)
-            j: u32 = 0,
+            /// The next index to return. Value is bounded by number of columns
+            /// i.e. number of terminals.
+            i: sym.Terminals.Id = 0,
+            /// Next secondary index to return (for reduce only). Similarly
+            /// bounded by number of terminals.
+            j: sym.Terminals.Id = 0,
 
             pub fn next(self: *@This()) ?packer_common.Packer(ActionTablePackerBackend(StateId)).ActionEntry {
                 if (self.stage == .shift) {
@@ -214,12 +216,12 @@ fn ActionTablePackerBackend(comptime StateId_: type) type {
 
         pub fn init(allocator: std.mem.Allocator, action_rows: []ActionRow(StateId), terminals_spec: *const sym.Terminals) std.mem.Allocator.Error!@This() {
             const n = action_rows.len;
-            const row_default_reduce = try allocator.alloc(u32, n);
+            const row_default_reduce = try allocator.alloc(cfg.CfgProductions.Id, n);
             errdefer allocator.free(row_default_reduce);
             const row_default_state = try allocator.alloc(DefaultState, n);
             errdefer allocator.free(row_default_state);
             @memset(row_default_state, .tbd);
-            const row_rejects = try allocator.alloc([]u32, n);
+            const row_rejects = try allocator.alloc([]sym.Terminals.Id, n);
             errdefer allocator.free(row_rejects);
             @memset(row_rejects, &.{});
             return .{
@@ -253,11 +255,11 @@ fn ActionTablePackerBackend(comptime StateId_: type) type {
             if (self.row_default_state[state] != .tbd)
                 return;
             const row = self.action_rows[state];
-            var max_reduce_len: u32 = 0;
-            var optimal_reduce: u32 = undefined; // undefined is fine since `total_rejects >= 0` is always true
-            var total_non_rejects: u32 = @intCast(row.shifts.items.len);
+            var max_reduce_len: sym.Terminals.Id = 0; // bounded by number of columns
+            var optimal_reduce: cfg.CfgProductions.Id = undefined; // undefined is fine since `total_rejects >= 0` is always true
+            var total_non_rejects: sym.Terminals.Id = @intCast(row.shifts.items.len); // bounded by number of columns
             for (row.reduces.items) |reduce_group| {
-                const new_len: u32 = @intCast(reduce_group.lookaheads.len);
+                const new_len: sym.Terminals.Id = @intCast(reduce_group.lookaheads.len); // bounded by number of columns
                 total_non_rejects += new_len;
                 if (new_len > max_reduce_len) {
                     max_reduce_len = new_len;
@@ -276,7 +278,7 @@ fn ActionTablePackerBackend(comptime StateId_: type) type {
                 for (row.reduces.items) |reduce_group|
                     for (reduce_group.lookaheads) |lookahead|
                         non_rejects.set(lookahead);
-                var rejects: std.ArrayList(u32) = .empty;
+                var rejects: std.ArrayList(sym.Terminals.Id) = .empty;
                 errdefer rejects.deinit(self.allocator);
                 var it = non_rejects.iterator(.{ .kind = .unset });
                 while (it.next()) |tid| {

@@ -11,16 +11,16 @@ const CfgDumper = struct {
     /// Having the diagnostic gives more readable output.
     sym_diagnostic: ?pgen_core.sym.DiagnosticInfo,
     /// Length is `symbol_spec.terminals.literal.len`. See `writeToken`.
-    literal_token_thresholds: [*]u32,
+    literal_token_thresholds: [*]pgen_core.sym.Terminals.Id,
     /// Here user nt count means number of nts that have a display name!
-    user_nt_count: u32,
+    user_nt_count: pgen_core.sym.Nonterminals.Id,
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, symbol_spec: pgen_core.sym.SymbolSpec, productions: pgen_core.cfg.CfgProductions, sym_diagnostic: ?pgen_core.sym.DiagnosticInfo) std.mem.Allocator.Error!@This() {
-        const user_nt_count = symbol_spec.nonterminals.node_forming_count + (if (sym_diagnostic) |sd| @as(u32, @intCast(sd.nodeless_nt_names.len)) else 0);
-        var literal_token_thresholds = try allocator.alloc(u32, symbol_spec.terminals.literal.len);
+        const user_nt_count = symbol_spec.nonterminals.node_forming_count + (if (sym_diagnostic) |sd| @as(pgen_core.sym.Nonterminals.Id, @intCast(sd.nodeless_nt_names.len)) else 0);
+        var literal_token_thresholds = try allocator.alloc(pgen_core.sym.Terminals.Id, symbol_spec.terminals.literal.len);
         errdefer allocator.free(literal_token_thresholds);
-        var i: u32 = 0;
+        var i: pgen_core.sym.Terminals.Id = 0;
         for (symbol_spec.terminals.literal, 0..) |lc, j| {
             literal_token_thresholds[j] = i;
             i += @intCast(lc.literals.len);
@@ -40,35 +40,35 @@ const CfgDumper = struct {
         self.* = undefined;
     }
 
-    pub fn namelessNtCount(self: @This()) u32 {
+    pub fn namelessNtCount(self: @This()) pgen_core.sym.Nonterminals.Id {
         return self.symbol_spec.nonterminals.count - self.user_nt_count;
     }
 
-    pub fn namelessNtId(self: @This(), nt: u32) ?u32 {
+    pub fn namelessNtId(self: @This(), nt: pgen_core.sym.Nonterminals.Id) ?pgen_core.sym.Nonterminals.Id {
         return if (nt >= self.user_nt_count) nt - self.user_nt_count else null;
     }
 
     /// Write a single nonterminal in a user readable way.
-    pub fn writeNt(self: @This(), writer: *std.Io.Writer, nt: u32) std.Io.Writer.Error!void {
+    pub fn writeNt(self: @This(), writer: *std.Io.Writer, nt: pgen_core.sym.Nonterminals.Id) std.Io.Writer.Error!void {
         const nfc = self.symbol_spec.nonterminals.node_forming_count;
         try if (self.namelessNtId(nt)) |x| writer.print("#{}", .{x}) else writer.writeAll(if (nt < nfc) self.symbol_spec.nonterminals.names[nt] else self.sym_diagnostic.?.nodeless_nt_names[nt - nfc]);
     }
 
     /// Write a single terminal in a user readable way. This takes a non-O(1)
     /// amount of time (logarithmic time to the number of literal suffixes).
-    pub fn writeToken(self: @This(), writer: *std.Io.Writer, tid: u32) std.Io.Writer.Error!void {
+    pub fn writeToken(self: @This(), writer: *std.Io.Writer, tid: pgen_core.sym.Terminals.Id) std.Io.Writer.Error!void {
         const terminals = self.symbol_spec.terminals;
         if (tid == terminals.eoi) {
             return writer.writeByte('$');
         }
-        const named_threshold = terminals.eoi - @as(u32, @intCast(terminals.named.len));
+        const named_threshold = terminals.eoi - @as(pgen_core.sym.Terminals.Id, @intCast(terminals.named.len));
         if (tid >= named_threshold) {
             return writer.writeAll(terminals.named[tid - named_threshold]);
         }
         // Otherwise it's a literal token. Do a binary search to find out which
         // suffix it is. (First threshold that `tid` is less than)
-        var lo: u32 = 0;
-        var hi: u32 = @intCast(terminals.literal.len);
+        var lo: usize = 0;
+        var hi: usize = terminals.literal.len;
         // [lo, hi] inclusive candidate range
         while (lo < hi) {
             const mid = lo + ((hi - lo) >> 1);
@@ -133,8 +133,8 @@ const NonterminalExplainer = struct {
     }
 
     /// Add an nt to explanation, and all nts that it relies on recursively.
-    pub fn addNt(self: *@This(), nt: u32) std.mem.Allocator.Error!void {
-        var stack: std.ArrayList(u32) = .empty;
+    pub fn addNt(self: *@This(), nt: pgen_core.sym.Nonterminals.Id) std.mem.Allocator.Error!void {
+        var stack: std.ArrayList(pgen_core.sym.Nonterminals.Id) = .empty;
         defer stack.deinit(self.allocator);
         try stack.append(self.allocator, nt);
         while (stack.pop()) |u| {

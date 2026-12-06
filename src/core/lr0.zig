@@ -11,12 +11,12 @@ const sym = @import("./sym.zig");
 /// graph can contain self loops and parallel edges, though parallel
 /// edges are redundant (the number don't have to reflect how many such
 /// productions exist)
-pub fn firstGraph(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, allocator: std.mem.Allocator) std.mem.Allocator.Error!digraph.Digraph {
-    const graph: digraph.Digraph = try .empty(symbol_spec.nonterminals.count, allocator);
+pub fn firstGraph(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, allocator: std.mem.Allocator) std.mem.Allocator.Error!FirstGraph {
+    const graph: FirstGraph = try .empty(symbol_spec.nonterminals.count, allocator);
     errdefer graph.free(allocator);
 
     for (0..symbol_spec.nonterminals.count) |nt| {
-        var succ: std.ArrayList(u32) = .empty;
+        var succ: std.ArrayList(sym.Nonterminals.Id) = .empty;
         errdefer succ.deinit(allocator);
 
         var it = productions.of(symbol_spec, @intCast(nt));
@@ -33,10 +33,12 @@ pub fn firstGraph(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, 
     return graph;
 }
 
+pub const FirstGraph = digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.Id);
+
 pub const DefUse = struct {
     /// `uses[i]` is list of production IDs that contain nonterminal `i`.
     /// Duplicate indicates multiple occurrences of same nonterminal.
-    uses: []std.ArrayList(u32),
+    uses: []std.ArrayList(cfg.CfgProductions.Id),
 
     pub fn free(self: @This(), allocator: std.mem.Allocator) void {
         for (self.uses) |*list| {
@@ -46,7 +48,7 @@ pub const DefUse = struct {
     }
 
     pub fn fromCfg(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
-        const result = @This(){ .uses = try allocator.alloc(std.ArrayList(u32), symbol_spec.nonterminals.count) };
+        const result = @This(){ .uses = try allocator.alloc(std.ArrayList(cfg.CfgProductions.Id), symbol_spec.nonterminals.count) };
         for (result.uses) |*list| {
             list.* = .empty;
         }
@@ -78,14 +80,14 @@ pub fn nullableAnalysis(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProduct
     var nullable: std.DynamicBitSetUnmanaged = try .initEmpty(allocator, symbol_spec.nonterminals.count);
     errdefer nullable.deinit(allocator);
 
-    var count = try allocator.alloc(u32, productions.count);
+    var count = try allocator.alloc(cfg.CfgProductions.RhsSize, productions.count);
     defer allocator.free(count);
     // Initialize count to number of symbols on RHS for each production
     for (0..productions.count) |i| {
         count[i] = @intCast(productions.rhs[i].len);
     }
 
-    var work_list: std.ArrayList(u32) = .empty;
+    var work_list: std.ArrayList(sym.Nonterminals.Id) = .empty;
     defer work_list.deinit(allocator);
 
     for (0..symbol_spec.nonterminals.count) |nt| {
@@ -135,12 +137,12 @@ pub fn nullableAnalysis(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProduct
 ///         union(dp(q) for q in all successor SCCs of p))
 /// Now FIRST(u) is just dp(the SCC that u is in).
 pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nullable: std.DynamicBitSetUnmanaged, allocator: std.mem.Allocator) std.mem.Allocator.Error!DpBasedSets {
-    const graph: digraph.Digraph = try .empty(symbol_spec.nonterminals.count, allocator);
+    const graph: digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.TotalRhsSize) = try .empty(symbol_spec.nonterminals.count, allocator);
     defer graph.free(allocator);
 
     const T = try allocator.alloc(std.DynamicBitSetUnmanaged, symbol_spec.nonterminals.count);
     defer allocator.free(T);
-    var i: u32 = 0;
+    var i: sym.Nonterminals.Id = 0;
     defer {
         while (i > 0) : (i -= 1) {
             T[i - 1].deinit(allocator);
@@ -151,7 +153,7 @@ pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nu
     }
 
     for (0..symbol_spec.nonterminals.count) |u| {
-        var succ: std.ArrayList(u32) = .empty; // Successors of `u` in `graph`
+        var succ: std.ArrayList(sym.Nonterminals.Id) = .empty; // Successors of `u` in `graph`
         errdefer succ.deinit(allocator);
 
         var it = productions.of(symbol_spec, @intCast(u));
@@ -188,11 +190,11 @@ pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nu
 /// Encapsulates precomputed FIRST and FOLLOW sets
 pub const DpBasedSets = struct {
     // These members are owned
-    tarjan: digraph.TarjanSccResult,
-    dp: digraph.ReachDpResult,
+    tarjan: digraph.TarjanSccResult(sym.Nonterminals.Id),
+    dp: digraph.ReachDpResult(sym.Nonterminals.Id),
 
     /// Get the set (as a bitset) associated with node `u`.
-    pub fn get(self: @This(), u: u32) std.DynamicBitSetUnmanaged {
+    pub fn get(self: @This(), u: sym.Nonterminals.Id) std.DynamicBitSetUnmanaged {
         return self.dp.get(u, self.tarjan);
     }
 
@@ -216,12 +218,12 @@ pub const DpBasedSets = struct {
 /// FOLLOW(u) due to the above reasoning.
 /// The rest uses the same SCC + dp technique as FIRST.
 pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nullable: std.DynamicBitSetUnmanaged, first_set: DpBasedSets, allocator: std.mem.Allocator) std.mem.Allocator.Error!DpBasedSets {
-    const graph: digraph.Digraph = try .empty(symbol_spec.nonterminals.count, allocator);
+    const graph: digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.TotalRhsSize) = try .empty(symbol_spec.nonterminals.count, allocator);
     defer graph.free(allocator);
 
     const T = try allocator.alloc(std.DynamicBitSetUnmanaged, symbol_spec.nonterminals.count);
     defer allocator.free(T);
-    var i: u32 = 0;
+    var i: sym.Nonterminals.Id = 0;
     defer {
         while (i > 0) : (i -= 1) {
             T[i - 1].deinit(allocator);
@@ -232,16 +234,13 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
     }
 
     // Adjacency list of `graph`
-    const adj = try allocator.alloc(std.ArrayList(u32), symbol_spec.nonterminals.count);
-    defer allocator.free(adj);
-    var j: u32 = 0;
+    const adj = try allocator.alloc(std.ArrayList(sym.Nonterminals.Id), symbol_spec.nonterminals.count);
+    @memset(adj, .empty);
     defer {
-        while (j > 0) : (j -= 1) {
-            adj[j - 1].deinit(allocator);
+        for (adj) |*al| {
+            al.deinit(allocator);
         }
-    }
-    while (j < symbol_spec.nonterminals.count) : (j += 1) {
-        adj[j] = .empty;
+        allocator.free(adj);
     }
 
     // End of Input can follow entry nt by the augmented production
@@ -301,8 +300,8 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
     }
 
     // Update graph with adjacency list
-    while (j > 0) : (j -= 1) {
-        graph.succ[j - 1] = try adj[j - 1].toOwnedSlice(allocator);
+    for (0..symbol_spec.nonterminals.count) |j| {
+        graph.succ[j] = try adj[j].toOwnedSlice(allocator);
     }
 
     const tarjan = try graph.tarjanScc(allocator);
@@ -334,7 +333,7 @@ pub const CompactItems = struct {
         /// another lookup in `CfgProductions`.
         midway: cfg.Symbol,
         /// Production ID corresponding to this item. Undefined for `augmented_1`.
-        end: u32,
+        end: cfg.CfgProductions.Id,
     };
 
     /// Works on **sorted** `[]Id` (using `idSort`).
@@ -348,8 +347,8 @@ pub const CompactItems = struct {
         }
     };
 
-    /// Size of integer used for an item ID.
-    pub const Id = usize;
+    /// Size of integer used for an item ID. # items is capped by total RHS length.
+    pub const Id = cfg.CfgProductions.TotalRhsSize;
     /// Arbitrary ordering between items.
     pub const idSort = std.sort.asc(Id);
     /// The item S' -> . S $
@@ -363,7 +362,7 @@ pub const CompactItems = struct {
         var n: Id = 2; // The two augmented items
         for (productions.rhs[0..productions.count]) |rhs| {
             // Each item X -> A1 A2 ... Ak corresponds to k+1 dot positions
-            n += rhs.len;
+            n += @intCast(rhs.len);
         }
         n += productions.count;
         // Allocate and populate
@@ -404,7 +403,7 @@ pub const CompactItems = struct {
     }
 
     /// Total number of productions (excluding augmented)
-    pub fn totalProductions(self: @This()) u32 {
+    pub fn totalProductions(self: @This()) cfg.CfgProductions.Id {
         return @intCast(self.base.len - 1);
     }
 
@@ -426,12 +425,12 @@ pub const CompactItems = struct {
     }
 
     /// Convert a (non-augmented) item into its compact ID.
-    pub fn idOf(self: @This(), production: u32, dot: u32) Id {
+    pub fn idOf(self: @This(), production: cfg.CfgProductions.Id, dot: cfg.CfgProductions.RhsSize) Id {
         return self.base[production] + dot;
     }
 
     /// Return `idOf(production, <length of RHS of this production>)`.
-    pub fn idOfLast(self: @This(), production: u32) Id {
+    pub fn idOfLast(self: @This(), production: cfg.CfgProductions.Id) Id {
         // Relies on the extra item at the end of `base`.
         return self.base[production + 1] - 1;
     }
@@ -457,13 +456,11 @@ pub const CompactItems = struct {
 pub const Item = struct {
     /// Production ID. This is an index into `cfg.CfgProductions.rhs`, or
     /// the augmented production "S' -> S $" if equal to `augmented_production`.
-    production: u32,
+    production: cfg.CfgProductions.Id,
     /// Dot position (before i-th symbol of rhs, or at the end if i = rhs.len)
-    /// RHS length is also limited by the maximum number of items allowed
-    /// (`CompactItems.Id`).
-    dot: u32,
+    dot: cfg.CfgProductions.RhsSize,
 
-    pub const augmented_production = std.math.maxInt(u32);
+    pub const augmented_production = std.math.maxInt(cfg.CfgProductions.Id);
 
     /// Compare items in arbitrary order to allow item set equality/hashing.
     pub fn cmp(_: void, lhs: @This(), rhs: @This()) bool {
@@ -491,7 +488,7 @@ pub const Item = struct {
 /// to the set if there is an item of the form "Y -> beta . X gamma".
 /// Let `G` be `firstGraph(...)`. `tarjan` must be `G.tarjanScc(...)`.
 /// `first_reachability` must be `G.reachability(tarjan, ...)`.
-pub fn reachableNtsAfterDot(ans: *std.DynamicBitSetUnmanaged, compact_items: CompactItems, tarjan: digraph.TarjanSccResult, first_reachability: digraph.ReachDpResult, core_set: []const CompactItems.Id) void {
+pub fn reachableNtsAfterDot(ans: *std.DynamicBitSetUnmanaged, compact_items: CompactItems, tarjan: digraph.TarjanSccResult(sym.Nonterminals.Id), first_reachability: digraph.ReachDpResult(sym.Nonterminals.Id), core_set: []const CompactItems.Id) void {
     ans.unsetAll();
     for (core_set) |item| {
         switch (compact_items.info[item]) {
@@ -517,8 +514,8 @@ pub const InternedStates = struct {
     /// is used to allocate the array list.
     arena: std.heap.ArenaAllocator,
 
-    /// LR(0) state / core set ID.
-    pub const Id = u32;
+    /// LR(0) state / core set ID. At least as wide as `CompactItems.Id`.
+    pub const Id = CompactItems.Id;
 
     pub fn init(allocator: std.mem.Allocator) @This() {
         return .{ .cores = .empty, .core_to_id = .empty, .arena = .init(allocator) };
@@ -557,9 +554,9 @@ pub const InternedStates = struct {
 /// fn beginTableGen(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, compact_items: *const CompactItems, states: *const std.ArrayList([]CompactItems.Id), allocator: std.mem.Allocator) E!void
 /// fn beginState() E!void
 /// fn acceptOnEoi() E!void
-/// fn reduce(production: u32) E!void
-/// fn goto(nt: u32, state: InternedStates.Id) E!void
-/// fn shift(terminal: u32, state: InternedStates.Id) E!void
+/// fn reduce(production: cfg.CfgProductions.Id) E!void
+/// fn goto(nt: sym.Nonterminals.Id, state: InternedStates.Id) E!void
+/// fn shift(terminal: sym.Terminals.Id, state: InternedStates.Id) E!void
 /// fn endTableGen() E!void
 /// ```
 /// where `E` is `Backend.Error || std.mem.Allocator.Error`.
@@ -589,8 +586,8 @@ pub fn lr0(
     symbol_spec: sym.SymbolSpec,
     productions: cfg.CfgProductions,
     compact_items: CompactItems,
-    tarjan: digraph.TarjanSccResult,
-    first_reachability: digraph.ReachDpResult,
+    tarjan: digraph.TarjanSccResult(sym.Nonterminals.Id),
+    first_reachability: digraph.ReachDpResult(sym.Nonterminals.Id),
     comptime Backend: type,
     backend: *Backend,
     allocator: std.mem.Allocator,
@@ -783,7 +780,7 @@ pub const Automaton = struct {
         /// Current row's successors
         current_succ: std.ArrayList(Edge),
         /// EOI terminal ID
-        eoi: u32,
+        eoi: sym.Terminals.Id,
 
         pub fn init(automaton: *Automaton) @This() {
             return .{ .automaton = automaton, .started_first_state = false, .current_succ = .empty, .eoi = undefined };
@@ -817,11 +814,11 @@ pub const Automaton = struct {
         pub fn acceptOnEoi(self: *@This()) std.mem.Allocator.Error!void {
             try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = self.eoi }, .state = undefined });
         }
-        pub fn reduce(_: @This(), _: u32) Error!void {}
-        pub fn goto(self: *@This(), nt: u32, state: InternedStates.Id) std.mem.Allocator.Error!void {
+        pub fn reduce(_: @This(), _: cfg.CfgProductions.Id) Error!void {}
+        pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: InternedStates.Id) std.mem.Allocator.Error!void {
             try self.current_succ.append(self.allocator(), .{ .symbol = .{ .nonterminal = nt }, .state = state });
         }
-        pub fn shift(self: *@This(), terminal: u32, state: InternedStates.Id) std.mem.Allocator.Error!void {
+        pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: InternedStates.Id) std.mem.Allocator.Error!void {
             try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = terminal }, .state = state });
         }
         pub fn endTableGen(self: *@This()) std.mem.Allocator.Error!void {
@@ -834,8 +831,8 @@ pub const Automaton = struct {
         symbol_spec: sym.SymbolSpec,
         productions: cfg.CfgProductions,
         compact_items: CompactItems,
-        tarjan: digraph.TarjanSccResult,
-        first_reachability: digraph.ReachDpResult,
+        tarjan: digraph.TarjanSccResult(sym.Nonterminals.Id),
+        first_reachability: digraph.ReachDpResult(sym.Nonterminals.Id),
         allocator: std.mem.Allocator,
     ) std.mem.Allocator.Error!@This() {
         var self: @This() = .{ .cores = undefined, .succ = .empty, .arena = .init(allocator) };
@@ -864,9 +861,9 @@ pub const DataStructures = struct {
     symbol_spec: sym.SymbolSpec,
     productions: cfg.CfgProductions,
 
-    first_graph: ?digraph.Digraph = null,
-    first_tarjan: ?digraph.TarjanSccResult = null,
-    first_reachability: ?digraph.ReachDpResult = null,
+    first_graph: ?FirstGraph = null,
+    first_tarjan: ?digraph.TarjanSccResult(sym.Nonterminals.Id) = null,
+    first_reachability: ?digraph.ReachDpResult(sym.Nonterminals.Id) = null,
     def_use: ?DefUse = null,
     nullable: ?std.DynamicBitSetUnmanaged = null,
     first_set: ?DpBasedSets = null,
@@ -882,7 +879,7 @@ pub const DataStructures = struct {
         if (self.follow_set) |f| f.free(self.allocator);
     }
 
-    pub fn getFirstGraph(self: *@This()) std.mem.Allocator.Error!digraph.Digraph {
+    pub fn getFirstGraph(self: *@This()) std.mem.Allocator.Error!FirstGraph {
         if (self.first_graph) |f|
             return f;
         const f = try firstGraph(self.symbol_spec, self.productions, self.allocator);
@@ -890,7 +887,7 @@ pub const DataStructures = struct {
         return f;
     }
 
-    pub fn getFirstTarjan(self: *@This()) std.mem.Allocator.Error!digraph.TarjanSccResult {
+    pub fn getFirstTarjan(self: *@This()) std.mem.Allocator.Error!digraph.TarjanSccResult(sym.Nonterminals.Id) {
         if (self.first_tarjan) |t|
             return t;
         const t = try (try self.getFirstGraph()).tarjanScc(self.allocator);
@@ -898,7 +895,7 @@ pub const DataStructures = struct {
         return t;
     }
 
-    pub fn getFirstReachability(self: *@This()) std.mem.Allocator.Error!digraph.ReachDpResult {
+    pub fn getFirstReachability(self: *@This()) std.mem.Allocator.Error!digraph.ReachDpResult(sym.Nonterminals.Id) {
         if (self.first_reachability) |r|
             return r;
         const r = try (try self.getFirstGraph()).reachability(try self.getFirstTarjan(), self.allocator);

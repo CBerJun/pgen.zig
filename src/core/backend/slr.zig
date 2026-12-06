@@ -63,16 +63,16 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             try self.goto_handler.newState(self.allocator);
             self.conflict_handler.beginState();
         }
-        pub fn goto(self: *@This(), nt: u32, state: lr0_core.InternedStates.Id) Error!void {
+        pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: lr0_core.InternedStates.Id) Error!void {
             try self.goto_handler.goto(self.allocator, nt, state);
         }
         pub fn acceptOnEoi(self: *@This()) Error!void {
             try self.action_handler.acceptOnEoi(self.allocator);
         }
-        pub fn shift(self: *@This(), terminal: u32, state: lr0_core.InternedStates.Id) Error!void {
+        pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: lr0_core.InternedStates.Id) Error!void {
             try self.action_handler.shift(self.allocator, terminal, state);
         }
-        pub fn reduce(self: *@This(), production: u32) Error!void {
+        pub fn reduce(self: *@This(), production: cfg.CfgProductions.Id) Error!void {
             const nt = self.productions.lhs[production];
             const follow = self.follow_sets.get(nt);
             // Only reduce if lookahead token is in FOLLOW set of `nt`.
