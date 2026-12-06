@@ -5,16 +5,39 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const demo = b.option(bool, "enable-demo", "install demo bridge rather than CLI") orelse false;
+    const terminal_bits = b.option(
+        u16,
+        "terminal-bits",
+        "number of bits in the unsigned integer type of the number of total token tag",
+    ) orelse 32;
+    const nonterminal_bits = b.option(
+        u16,
+        "nonterminal-bits",
+        "number of bits in the unsigned integer type of the number of total nonterminals in CFG",
+    ) orelse 32;
+
+    const options = b.addOptions();
+    // Unreasonable values like 0 will fail compilation.
+    options.addOption(u16, "terminal_bits", terminal_bits);
+    options.addOption(u16, "nonterminal_bits", nonterminal_bits);
 
     // --- Compile core for host
     // Interestingly, to bootstrap pgen.zig we need to compile the core twice,
     // once for the host and once for the target. Though sometimes the host and
     // the target are the same.
     const host_optimize: std.builtin.OptimizeMode = .Debug;
+    const bootstrap_config = b.createModule(.{
+        .root_source_file = b.path("src/bootstrap/boot_options.zig"),
+        .target = b.graph.host,
+        .optimize = host_optimize,
+    });
     const core_mod_host = b.createModule(.{
         .root_source_file = b.path("src/core/root.zig"),
         .target = b.graph.host,
         .optimize = host_optimize,
+        .imports = &.{
+            .{ .name = "pgen_config", .module = bootstrap_config },
+        },
     });
     const core_host_import: std.Build.Module.Import = .{ .name = "pgen_core", .module = core_mod_host };
 
@@ -58,6 +81,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    core_mod.addOptions("pgen_config", options);
     const core_target_import: std.Build.Module.Import = .{ .name = "pgen_core", .module = core_mod };
 
     // --- Compile meta parser for target

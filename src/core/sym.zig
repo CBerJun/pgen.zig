@@ -1,6 +1,7 @@
 //! Symbols related definitions, common to AST (EBNF) and CFG forms.
 //! Nonterminals, terminals, entry, etc.
 const std = @import("std");
+const config = @import("pgen_config");
 
 /// Labelling of nonterminals and terminals.
 pub const SymbolSpec = struct {
@@ -22,7 +23,10 @@ pub const Terminals = struct {
     count: Id,
 
     /// Unsigned int used to hold a terminal ID.
-    pub const Id = u32;
+    pub const Id = @Int(.unsigned, config.terminal_bits);
+    comptime {
+        std.debug.assert(config.terminal_bits <= @typeInfo(usize).int.bits);
+    }
 
     // Terminals are labelled starting from 0 in order they appear in
     // `literal`, then the `named`. `eoi` is always `count - 1`.
@@ -49,7 +53,10 @@ pub const Nonterminals = struct {
     names: [*]const []const u8,
 
     /// Unsigned int used to hold a nonterminal ID.
-    pub const Id = u32;
+    pub const Id = @Int(.unsigned, config.nonterminal_bits);
+    comptime {
+        std.debug.assert(config.nonterminal_bits <= @typeInfo(usize).int.bits);
+    }
 
     /// Check if a nonterminal is node-forming
     pub fn isNodeForming(self: @This(), nt: Id) bool {
