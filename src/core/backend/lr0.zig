@@ -72,6 +72,9 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
             }
             self.conflict_handler = .{ .allocator = allocator, .conflict_resolver = {} };
             self.conflict_handler.beginTableGen(productions, compact_items, states);
+            // Enable pure-LR(0)-specific optimizations; disabling shouldn't
+            // affect correctness.
+            self.skeleton.error_recovery_style = .pure_lr0;
         }
         pub fn beginState(self: *@This()) Error!void {
             try self.action_table.append(self.allocator, .reject);

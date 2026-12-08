@@ -16,6 +16,30 @@ pub const ParserSkeleton = struct {
     /// Single letter for ease of use.
     z: *emit.ZigEmitter,
     config: Config,
+    /// Should only be set by the backend using the skeleton according to its
+    /// algorithm: not an end user calling the backend.
+    error_recovery_style: ErrorRecoveryStyle = .conservative,
+
+    /// Concerns how the parser implements `accepts` and other related lookups.
+    pub const ErrorRecoveryStyle = enum {
+        /// Work for all LR family parser (any LR parse table). `feed` will
+        /// stop once the given token is shifted, since further steps require
+        /// the next lookup token. In `listAccepted`, all candidate terminals
+        /// allowed by the current state are tried one by one by calling
+        /// `accepts`. Each `accepts` does a simulation run.
+        conservative,
+        /// Only works for LR(0) without conflict resolution: a state is either
+        /// fully reduce (using the same rule) or a mix of shift/reject/accept.
+        /// `feed` will shift the token and keep reducing since pure LR(0) does
+        /// not rely on lookahead, and then stop once a shifting state is reached.
+        /// This makes `accepts`, `listAccepted` significantly cheaper (no
+        /// simulation run, and `accepts` is O(1)).
+        pure_lr0,
+        // Canonical LR(1) in the future would introduce another style; rollback
+        // would be a no-op. Conflict resolution is allowed. Since our packer
+        // compresses the table losslessly (instead of making rejects reduce
+        // for maximal packing), these properties are preserved.
+    };
 
     pub const Config = struct {
         /// Extra fields/methods in `Token` struct. Can be used to add extra info
@@ -310,17 +334,30 @@ pub const ParserSkeleton = struct {
         // Parser skeleton
         try self.z.writeLine("pub const Parser = struct {");
         self.z.indent(); // struct Parser
+
         try self.z.writeLines(
             \\state_stack: std.ArrayList(StateSize),
             \\node_count_stack: std.ArrayList(NodeCountSize),
             \\node_stack: std.ArrayList(CstNode),
-            \\
-            \\pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
-            \\    var x = @This() {.state_stack = .empty, .node_count_stack = .empty, .node_stack = .empty};
-            \\    try x.state_stack.append(allocator, 0);
-            \\    return x;
-            \\}
-            \\
+        );
+        try self.z.writeNewline();
+
+        try self.z.writeLine("pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {");
+        self.z.indent(); // fn init
+        try self.z.writeLines(
+            \\var self: @This() = .{.state_stack = .empty, .node_count_stack = .empty, .node_stack = .empty};
+            \\try self.state_stack.append(allocator, 0);
+        );
+        if (self.error_recovery_style == .pure_lr0) {
+            // See `feed` implementation below.
+            try self.z.writeLine("try self.followAllReduces(allocator);");
+        }
+        try self.z.writeLine("return self;");
+        self.z.dedent(); // end fn init
+        try self.z.writeLine("}");
+        try self.z.writeNewline();
+
+        try self.z.writeLines(
             \\pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
             \\    defer self.* = undefined;
             \\    self.state_stack.deinit(allocator);
@@ -373,6 +410,11 @@ pub const ParserSkeleton = struct {
             \\    try self.goto(allocator, lhs);
             \\}
             \\
+            \\fn goto(self: *@This(), allocator: std.mem.Allocator, nt: NtSize) std.mem.Allocator.Error!void {
+            \\    const state = self.state_stack.getLast();
+            \\    try self.state_stack.append(allocator, gotoTable(state, nt));
+            \\}
+            \\
             \\const Action = union(enum) {
             \\    shift: StateSize,
             \\    reduce: ProductionSize,
@@ -409,6 +451,26 @@ pub const ParserSkeleton = struct {
         }
         try self.z.out.writeAll("};\n\n");
 
+        if (self.error_recovery_style == .pure_lr0) {
+            try self.z.writeLines(
+                // Keep reducing using full-reduce rows until we are at a shifting
+                // row. See `feed` implementation below.
+                \\fn followAllReduces(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
+                \\    while (true) {
+                \\        const state = self.state_stack.getLast();
+                // We would be looking up the table with unknown lookahead (arbitrary 0),
+                // but that's fine with pure LR(0).
+                \\        switch (action(state, 0)) {
+                \\            .reduce => |prod_id| try self.reduce(allocator, prod_id),
+                // Simply return if we reach a non-full-reduce row.
+                \\            .shift, .reject, .accept => return,
+                \\        }
+                \\    }
+                \\}
+                \\
+            );
+        }
+
         try self.z.writeLine("/// Feed a token to the parser.");
         if (self.config.cst_owns_token) {
             try self.z.writeLines(
@@ -417,122 +479,179 @@ pub const ParserSkeleton = struct {
                 \\/// token (of tag `.@"$"`) (which does not end up in the CST at all).
             );
         }
-        try self.z.writeLines(
-            \\pub fn feed(self: *@This(), allocator: std.mem.Allocator, token: Token) (Error || std.mem.Allocator.Error)!void {
-            \\    const T = @intFromEnum(token.tag);
-            \\    while (true) {
-            \\        const state = self.state_stack.getLast();
-            \\        switch (action(state, T)) {
-            \\            .shift => |new_state| return self.shift(allocator, token, new_state),
-            \\            .reduce => |prod_id| try self.reduce(allocator, prod_id),
-            \\            .reject => return error.PgenParseError,
-            \\            .accept => return,
-            \\        }
-            \\    }
-            \\}
-            \\
-            // The correctness of `accepts` depends on that the grammar has no
-            // unproductive nonterminal, which is normally ensured by the
-            // optimization pass in ast2cfg. If all nonterminals are productive,
-            // then a terminal being shifted implies it is "valid", since there
-            // must exist a continuation stream of terminals/nts that belongs
-            // to the language; but if some nt is unproductive, that stream
-            // may never be reduced to a stream of tokens. (Example: S: "a" S,
-            // the parser will keep shifting "a")
-            \\/// Will a token with `tag` be valid at this moment?
-            \\pub fn accepts(self: @This(), allocator: std.mem.Allocator, tag: Token.Tag) std.mem.Allocator.Error!bool {
-            // We just need to simulate 0 or more reduces; once it shifts we
-            // return true. For every reduce we pop rhs_len (potentially 0)
-            // elements then push one element.
-            \\    const T = @intFromEnum(tag);
-            \\    var extra_states: std.ArrayList(StateSize) = .empty;
-            \\    defer extra_states.deinit(allocator);
-            // Simulated stack = self.state_stack[0..base] ++ extra_states
-            // The original stack may be popped empty so `base` as an unsigned
-            // cannot store len-1.
-            \\    var base = self.state_stack.items.len;
-            \\    while (true) {
-            \\        const state = if (extra_states.items.len > 0)
-            \\            extra_states.getLast()
-            \\        else
-            \\            self.state_stack.items[base - 1];
-            \\        switch (action(state, T)) {
-            \\            .shift, .accept => return true,
-            \\            .reduce => |prod_id| {
-            // Pop `rhs_len` items
-            \\                const rhs_len = rhs_len_table[prod_id];
-            // We could use saturating subtraction here but that's probably
-            // not getting more efficient code gen.
-            \\                var new_state: StateSize = undefined;
-            \\                if (rhs_len < extra_states.items.len) {
-            \\                    extra_states.items.len -= rhs_len;
-            \\                    new_state = extra_states.getLast();
-            \\                } else {
-            \\                    base -= rhs_len - extra_states.items.len;
-            \\                    extra_states.items.len = 0;
-            \\                    new_state = self.state_stack.items[base - 1];
-            \\                }
-            // Push the new state, note we have to obtain the latest state now
-            // after the popping.
-            \\                try extra_states.append(allocator, gotoTable(new_state, lhs_table[prod_id]));
-            \\            },
-            \\            .reject => return false,
-            \\        }
-            \\    }
-            \\}
-            \\
-            \\/// Same memory management implication as `feed` on success.
-            \\pub fn feedSafe(self: *@This(), allocator: std.mem.Allocator, token: Token) (Error || std.mem.Allocator.Error)!void {
-            // Even though this relies on `accepts`, its correctness is not affected
-            // even if there is unproductive nt in grammar, since it does not assume
-            // `accepts` returning true as "there will be a valid continuation of
-            // tokens that form a valid sentence in the language".
-            \\    if (try self.accepts(allocator, token.tag)) {
-            \\        return self.feed(allocator, token);
-            \\    }
-            \\    return error.PgenParseError;
-            \\}
-            \\
-            \\fn goto(self: *@This(), allocator: std.mem.Allocator, nt: NtSize) std.mem.Allocator.Error!void {
-            \\    const state = self.state_stack.getLast();
-            \\    try self.state_stack.append(allocator, gotoTable(state, nt));
-            \\}
-            \\
-        );
-        if (self.config.list_accepted) {
-            try self.z.writeLines(
-                // The correctness of this also depends on that the grammar has no
-                // unproductive nonterminal. (See `accepts`)
-                \\pub fn listAccepted(self: @This(), allocator: std.mem.Allocator, context: anytype, callback: *const fn (@TypeOf(context), Token.Tag) bool) std.mem.Allocator.Error!void {
+        try self.z.writeLine("pub fn feed(self: *@This(), allocator: std.mem.Allocator, token: Token) (Error || std.mem.Allocator.Error)!void {");
+        self.z.indent(); // fn feed
+        try self.z.writeLine("const T = @intFromEnum(token.tag);");
+        switch (self.error_recovery_style) {
+            .conservative => try self.z.writeLines(
+                \\while (true) {
                 \\    const state = self.state_stack.getLast();
-                \\    const Ctx = struct {
-                \\        user_ctx: @TypeOf(context),
-                \\        user_cb: *const fn (@TypeOf(context), Token.Tag) bool,
-                \\        parser: *const Parser,
-                \\        allocator: std.mem.Allocator,
-                \\        oom: bool = false,
-                \\
-                \\        pub fn callback_(ctx: *@This(), terminal: Token.TagSize) bool {
-                \\            const tag: Token.Tag = @enumFromInt(terminal);
-                \\            if (ctx.parser.accepts(ctx.allocator, tag) catch {
-                \\                ctx.oom = true;
-                // Abort on OOM
-                \\                return false;
-                \\            }) {
-                \\                return ctx.user_cb(ctx.user_ctx, tag);
-                \\            } else {
-                \\                return true;
-                \\            }
-                \\        }
-                \\    };
-                \\    var ctx: Ctx = .{.user_ctx = context, .user_cb = callback, .parser = &self, .allocator = allocator};
-                \\    listNonRejectTerminals(state, &ctx, Ctx.callback_);
-                \\    if (ctx.oom) {
-                \\        return std.mem.Allocator.Error.OutOfMemory;
+                \\    switch (action(state, T)) {
+                \\        .shift => |new_state| return self.shift(allocator, token, new_state),
+                \\        .reduce => |prod_id| try self.reduce(allocator, prod_id),
+                \\        .reject => return error.PgenParseError,
+                \\        .accept => return,
                 \\    }
                 \\}
-                \\
+            ),
+            .pure_lr0 => try self.z.writeLines(
+                // INVARIANT: We always pause at shifting state, not full-reduce state
+                \\switch (action(self.state_stack.getLast(), T)) {
+                \\    .shift => |new_state| try self.shift(allocator, token, new_state),
+                \\    .reject => return error.PgenParseError,
+                \\    .accept => return,
+                \\    .reduce => unreachable,
+                \\}
+                // After the shift we keep reducing to get to the next shifting state.
+                \\try self.followAllReduces(allocator);
+            ),
+        }
+        self.z.dedent(); // end fn feed
+        try self.z.writeLine("}");
+        try self.z.writeNewline();
+
+        // The correctness of `accepts` depends on that the grammar has no
+        // unproductive nonterminal, which is normally ensured by the
+        // optimization pass in ast2cfg. If all nonterminals are productive,
+        // then a terminal being shifted implies it is "valid", since there
+        // must exist a continuation stream of terminals/nts that belongs
+        // to the language; but if some nt is unproductive, that stream
+        // may never be reduced to a stream of tokens. (Example: S: "a" S,
+        // the parser will keep shifting "a")
+        try self.z.writeLines(
+            \\/// Will a token with `tag` be valid at this moment?
+            \\pub fn accepts(self: @This(), allocator: std.mem.Allocator, tag: Token.Tag) std.mem.Allocator.Error!bool {
+        );
+        self.z.indent(); // fn accepts
+        try self.z.writeLine("const T = @intFromEnum(tag);");
+        switch (self.error_recovery_style) {
+            .conservative => try self.z.writeLines(
+                // We just need to simulate 0 or more reduces; once it shifts we
+                // return true. For every reduce we pop rhs_len (potentially 0)
+                // elements then push one element.
+                \\var extra_states: std.ArrayList(StateSize) = .empty;
+                \\defer extra_states.deinit(allocator);
+                // Simulated stack = self.state_stack[0..base] ++ extra_states
+                // The original stack may be popped empty so `base` as an unsigned
+                // cannot store len-1.
+                \\var base = self.state_stack.items.len;
+                \\while (true) {
+                \\    const state = if (extra_states.items.len > 0)
+                \\        extra_states.getLast()
+                \\    else
+                \\        self.state_stack.items[base - 1];
+                \\    switch (action(state, T)) {
+                \\        .shift, .accept => return true,
+                \\        .reduce => |prod_id| {
+                // Pop `rhs_len` items
+                \\            const rhs_len = rhs_len_table[prod_id];
+                // We could use saturating subtraction here but that's probably
+                // not getting more efficient code gen.
+                \\            var new_state: StateSize = undefined;
+                \\            if (rhs_len < extra_states.items.len) {
+                \\                extra_states.items.len -= rhs_len;
+                \\                new_state = extra_states.getLast();
+                \\            } else {
+                \\                base -= rhs_len - extra_states.items.len;
+                \\                extra_states.items.len = 0;
+                \\                new_state = self.state_stack.items[base - 1];
+                \\            }
+                // Push the new state, note we have to obtain the latest state now
+                // after the popping.
+                \\            try extra_states.append(allocator, gotoTable(new_state, lhs_table[prod_id]));
+                \\        },
+                \\        .reject => return false,
+                \\    }
+                \\}
+            ),
+            .pure_lr0 => try self.z.writeLines(
+                // Due to the invariant of `feed` above, this becomes trivial.
+                // If we were to use the `conservative` rule, the simulation
+                // would keep reducing anyway regardless of the lookahead, and
+                // then check the shifting row; here we directly check the
+                // shifting row.
+                \\_ = allocator;
+                \\return switch (action(self.state_stack.getLast(), T)) {
+                \\    .shift, .accept => true,
+                \\    .reject => false,
+                \\    .reduce => unreachable,
+                \\};
+            ),
+        }
+        self.z.dedent(); // end fn accepts
+        try self.z.writeLine("}");
+        try self.z.writeNewline();
+
+        try self.z.writeLines(
+            \\/// Same memory management implication as `feed` on success.
+        );
+        switch (self.error_recovery_style) {
+            .conservative => try self.z.writeLines(
+                \\pub fn feedSafe(self: *@This(), allocator: std.mem.Allocator, token: Token) (Error || std.mem.Allocator.Error)!void {
+                // Even though this relies on `accepts`, its correctness is not affected
+                // even if there is unproductive nt in grammar, since it does not assume
+                // `accepts` returning true as "there will be a valid continuation of
+                // tokens that form a valid sentence in the language".
+                \\    if (try self.accepts(allocator, token.tag)) {
+                \\        return self.feed(allocator, token);
+                \\    }
+                \\    return error.PgenParseError;
+                \\}
+            ),
+            // If you check the implementation of `accepts` and `feed` for pure
+            // LR(0), you'll see `feedSafe` collapses to `feed`.
+            .pure_lr0 => try self.z.writeLine("pub const feedSafe = feed;"),
+        }
+        try self.z.writeNewline();
+
+        if (self.config.list_accepted) {
+            try self.z.writeLines(
+                \\/// Iterate through all terminals that can appear at this point. Most often used
+                \\/// with `feedSafe`.
+                \\pub fn listAccepted(self: @This(), allocator: std.mem.Allocator, context: anytype, callback: *const fn (@TypeOf(context), Token.Tag) bool) std.mem.Allocator.Error!void {
             );
+            self.z.indent(); // fn listAccepted
+            try self.z.writeLine("const state = self.state_stack.getLast();");
+            switch (self.error_recovery_style) {
+                .conservative => try self.z.writeLines(
+                    // The correctness of this also depends on that the grammar has no
+                    // unproductive nonterminal. (See `accepts`)
+                    \\const Ctx = struct {
+                    \\    user_ctx: @TypeOf(context),
+                    \\    user_cb: *const fn (@TypeOf(context), Token.Tag) bool,
+                    \\    parser: *const Parser,
+                    \\    allocator: std.mem.Allocator,
+                    \\    oom: bool = false,
+                    \\
+                    \\    pub fn callback_(ctx: *@This(), terminal: Token.TagSize) bool {
+                    \\        const tag: Token.Tag = @enumFromInt(terminal);
+                    \\        if (ctx.parser.accepts(ctx.allocator, tag) catch {
+                    \\            ctx.oom = true;
+                    // Abort on OOM
+                    \\            return false;
+                    \\        }) {
+                    \\            return ctx.user_cb(ctx.user_ctx, tag);
+                    \\        } else {
+                    \\            return true;
+                    \\        }
+                    \\    }
+                    \\};
+                    \\var ctx: Ctx = .{.user_ctx = context, .user_cb = callback, .parser = &self, .allocator = allocator};
+                    \\listNonRejectTerminals(state, &ctx, Ctx.callback_);
+                    \\if (ctx.oom) {
+                    \\    return std.mem.Allocator.Error.OutOfMemory;
+                    \\}
+                ),
+                .pure_lr0 => try self.z.writeLines(
+                    // See `accepts` implementation. All non-reject terminals will
+                    // be shifted/accepted.
+                    \\_ = allocator;
+                    \\listNonRejectTerminals(state, context, callback);
+                ),
+            }
+            self.z.dedent(); // end fn listAccepted
+            try self.z.writeLine("}");
+            try self.z.writeNewline();
         }
         try self.z.writeLine("fn isNodeForming(nt: NtSize) bool {");
         self.z.indent(); // fn isNodeForming
