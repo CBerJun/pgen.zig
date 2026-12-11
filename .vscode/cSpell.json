@@ -30,5 +30,7 @@
         "irreflexive",
         "vtable",
         "memcmp",
+        "fixpoint",
+        "unioned",
     ]
 }
