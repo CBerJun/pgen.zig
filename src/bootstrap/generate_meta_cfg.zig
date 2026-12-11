@@ -1,5 +1,14 @@
 //! Generates the meta CFG. Manual translation of meta_grammar.txt into
-//! a Zig `Cfg` object.
+//! pgen.zig's representation of a parsed CFG, since otherwise we'd need a
+//! parsed CFG to create the parser that does that (chicken-and-egg issue).
+//!
+//! Exports a module with the following public members:
+//! ```zig
+//! // Both have static lifetime.
+//! pub const meta_symbol_spec: sym.SymbolSpec
+//! pub const meta_productions: cfg.CfgProductions
+//! ```
+
 const std = @import("std");
 
 /// Nonterminals. All of these are node-forming for our purpose.
