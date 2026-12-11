@@ -1,4 +1,4 @@
-//! Generates the meta parser.
+//! Generates the meta parser from the meta CFG.
 const std = @import("std");
 const pgen_core = @import("pgen_core");
 const meta_cfg = @import("pgen_meta_cfg");
@@ -75,13 +75,13 @@ pub fn main(init: std.process.Init) !void {
     var backend: pgen_core.backend.SlrBackend(
         // Meta parser currently does not need conflict resolution
         void,
-        pgen_core.backend.SwitchGotoHandler(pgen_core.lr0.InternedStates.Id),
+        pgen_core.backend.PackerGotoHandler(pgen_core.lr0.InternedStates.Id),
     ) = .{
         .skeleton = &parser_skeleton,
         .follow_sets = &follow_set,
         .conflict_resolver = {},
         .goto_handler = .{},
-        .action_packing = .nested_switch,
+        .action_packing = .@"packed",
     };
     defer backend.free();
     try pgen_core.lr0.lr0(
