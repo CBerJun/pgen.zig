@@ -300,8 +300,8 @@ pub const PrecomputedClosure = struct {
     // The easy reachability problem in LR(0) becomes a complex problem of
     // "predicting node A's affect on each of the nodes B, in terms of how S[A]
     // propagates to S[B]". Potentially, S[A] will propagate all the way to
-    // S[B]. S[B] will always be unioned with FIRST(some edge's beta) for any
-    // edge on a path from A to B.
+    // S[B]. S[B] will always be unioned with FIRST(some edge's beta) if that
+    // edge can reach B using only edges with nullable(beta).
     //
     // We can now design the precomputed data structure (they're expensive):
     /// Number of nts
@@ -322,6 +322,11 @@ pub const PrecomputedClosure = struct {
         /// there at all; it also must be reachable for `null_propagate` to be true)
         /// TODO: `std.DynamicBitSetUnmanaged` -> `[]MaskInt` (memory saving)
         edge_generate: std.DynamicBitSetUnmanaged,
+
+        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            self.edge_generate.deinit(allocator);
+            self.* = undefined;
+        }
     };
 
     // Querying the data structure is now trivial:
@@ -338,22 +343,25 @@ pub const PrecomputedClosure = struct {
         /// A scratch pad of bit length # of terminals, borrowed
         scratch_la: std.DynamicBitSetUnmanaged,
     ) void {
+        // `source_lr0` is something like A -> alpha . B beta_0, `source_la` is L
         const src_info = lr0_compact_items.info[source_lr0];
         if (src_info == .end) return;
         const symbol = src_info.midway;
         if (symbol == .terminal) return;
         const B = symbol.nonterminal;
+        const beta_0 = lr0_compact_items.advanceDot(source_lr0);
         // As the initial move, we update S[B] with its lookahead by the basic
         // state transition rule: [B -> . C beta_1, FIRST(beta_0 L)]
-        const first_beta0 = suffix_first.query(source_lr0);
+        const first_beta0 = suffix_first.query(beta_0);
         // Essentially initial_la = FIRST(beta_0), if (nullable(beta_0)) initial_la union= L
-        const initial_la = if (suffix_nullable.query(source_lr0)) blk: {
+        const initial_la = if (suffix_nullable.query(beta_0)) blk: {
             @memcpy(scratch_la.masks, first_beta0.masks);
             scratch_la.setUnion(source_la);
             break :blk scratch_la;
         } else first_beta0;
         if (initial_la.count() > 0) {
-            // TODO: a dedicated bitset.isEmpty() check that returns early.
+            // TODO: a dedicated bitset.isEmpty() check that returns early and
+            // caches itself.
             // Empty lookahead gives spurious items, because `edge_generate` is
             // unioned into the destinations anyway.
             return;
@@ -364,6 +372,187 @@ pub const PrecomputedClosure = struct {
             if (prediction.null_propagate)
                 dest.setUnion(initial_la);
         }
+    }
+
+    // We should now formalize the computation of `predictions`, so we can
+    // implement the preprocessing routine. Starting with each node u, we need
+    // to compute its complete list of predictions. Apparently, only nodes
+    // reachable from u potentially gets a prediction entry, since other nodes'
+    // S are not affected by a change in S[u].
+    //
+    // `null_propagate` is easy: it's derived directly from the reachability
+    // of the digraph assuming the edges whose beta is non-nullable don't exist.
+    //
+    // For `edge_generate`: let K(u, v) = `predictions[u][v].edge_generate`,
+    // then formally:
+    //     K = union(FIRST(edge's beta) for all edges from x to y, such that:
+    //               exists a path from u to x, and exists a path using only
+    //               nullable-beta edges from y to v)
+    // However, the item derivation chain fails if any beta is nonproductive
+    // along the path from u to v.
+    //
+    // Essentially, we can treat edges whose beta is unproductive (empty FIRST
+    // *and* non-nullable) as non-existent. `null_propagate` doesn't have the
+    // issue since all edges with nullable(beta) are preserved anyway, but
+    // pruning these edges also wouldn't affect `null_propagate`.
+    //
+    // For implementation, we construct the graph explicitly first, with bad
+    // edges pruned as mentioned above. We compute the reachability using
+    // nullable-beta edges only first, since K(u, v) needs it. K looks very
+    // scary to compute. But! It's hard to list the edges that contribute to a
+    // certain K(u, v), but it's easy to enumerate u first, then find which v
+    // each edge contributes to. So we actually just do a nested loop: loop u,
+    // loop x (every node reachable from u), loop out-edges x -> y on x, loop v
+    // (every node reachable from y using nullable-beta edges only), then use
+    // the transition K(u, v) union= FIRST(beta of edge x -> y).
+
+    pub fn fromCfg(
+        symbol_spec: sym.SymbolSpec,
+        productions: cfg.CfgProductions,
+        lr0_compact_items: lr0.CompactItems,
+        suffix_first: SuffixFirst,
+        suffix_nullable: SuffixNullable,
+        allocator: std.mem.Allocator,
+    ) std.mem.Allocator.Error!@This() {
+        // TODO: avoid repeating some logic as LR(0)
+        const n = symbol_spec.nonterminals.count;
+        // Construct the first graph in the same way as LR(0), except that we
+        // need to record the production associated with each edge, and that
+        // edges with unproductive beta are removed.
+        const graph: lr0.FirstGraph = try .empty(n, allocator);
+        defer graph.free(allocator);
+        // Edge to the LR(0) item whose symbol sequence after dot is the beta
+        const edge_to_beta: [][]lr0.CompactItems.Id = try allocator.alloc([]lr0.CompactItems.Id, n);
+        @memset(edge_to_beta, &.{});
+        defer allocator.free(edge_to_beta);
+        // TODO: do not explicitly build `graph_null` once we refactor digraph.zig
+        // to become more flexible (would require edge iteration contract, kind
+        // of annoying). PERHAPS do an abstract graph "interface" thingy?
+        const graph_null: lr0.FirstGraph = try .empty(n, allocator);
+        defer graph_null.free(allocator);
+
+        for (0..n) |nt| {
+            var succ: std.ArrayList(sym.Nonterminals.Id) = .empty;
+            errdefer succ.deinit(allocator);
+            var succ_null: std.ArrayList(sym.Nonterminals.Id) = .empty;
+            errdefer succ_null.deinit(allocator);
+            var edge_items: std.ArrayList(lr0.CompactItems.Id) = .empty;
+            errdefer edge_items.deinit(allocator);
+
+            var it = productions.of(symbol_spec, @intCast(nt));
+            while (it.next()) |rule| {
+                if (rule.rhs.len == 0)
+                    continue;
+                switch (rule.rhs[0]) {
+                    .nonterminal => |x| {
+                        const beta = lr0_compact_items.idOf(rule.id, 1);
+                        const beta_nullable = suffix_nullable.query(beta);
+                        if (beta_nullable or suffix_first.query(beta).count() > 0) {
+                            // The if protects against unproductive nts; isn't
+                            // needed if there's none.
+                            try succ.append(allocator, x);
+                            try edge_items.append(allocator, beta);
+                            if (beta_nullable) {
+                                try succ_null.append(allocator, x);
+                            }
+                        }
+                    },
+                    .terminal => {},
+                }
+            }
+            graph.succ[nt] = try succ.toOwnedSlice(allocator);
+            graph_null.succ[nt] = try succ_null.toOwnedSlice(allocator);
+            edge_to_beta[nt] = try edge_items.toOwnedSlice(allocator);
+        }
+        // Now precompute reachability assuming non-nullable-beta edges don't exist.
+        const null_tarjan = try graph_null.tarjanScc(allocator);
+        defer null_tarjan.free(allocator);
+        const null_reachability = try graph_null.reachability(null_tarjan, allocator);
+        defer null_reachability.free(allocator);
+        // We also need the reachability on the full graph.
+        const full_tarjan = try graph.tarjanScc(allocator);
+        defer full_tarjan.free(allocator);
+        const full_reachability = try graph.reachability(full_tarjan, allocator);
+        defer full_reachability.free(allocator);
+        // Now onto the main loop for K described above
+        // Use a scratchpad for each u, recording K(u, v) for all v where it
+        // may be empty (in such case this v doesn't get a prediction entry).
+        var scratch_bitsets = try allocator.alloc(std.DynamicBitSetUnmanaged, n);
+        defer allocator.free(scratch_bitsets);
+        var scratch_i: sym.Nonterminals.Id = 0;
+        defer {
+            for (0..scratch_i) |i| {
+                scratch_bitsets[i].deinit(allocator);
+            }
+        }
+        while (scratch_i < n) : (scratch_i += 1) {
+            scratch_bitsets[scratch_i] = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
+        }
+        // Record whether each of scratch_bitsets is active. If nonactive, its
+        // bits are undefined.
+        var scratch_active = try std.DynamicBitSetUnmanaged.initEmpty(allocator, n);
+        defer scratch_active.deinit(allocator);
+        var predictions = try allocator.alloc([]Prediction, n);
+        @memset(predictions, &.{});
+        errdefer allocator.free(predictions);
+        var u: sym.Nonterminals.Id = 0;
+        errdefer {
+            for (0..u) |i| {
+                for (predictions[i]) |*p| {
+                    p.deinit(allocator);
+                }
+            }
+        }
+        while (u < n) : (u += 1) {
+            scratch_active.unsetAll();
+            const all_x = full_reachability.get(u, full_tarjan);
+            var it_x = all_x.iterator(.{});
+            while (it_x.next()) |x_usize| {
+                const x: sym.Nonterminals.Id = @intCast(x_usize);
+                for (graph.succ[x], edge_to_beta[x]) |y, beta| {
+                    const all_v = null_reachability.get(y, null_tarjan);
+                    var it_v = all_v.iterator(.{});
+                    while (it_v.next()) |v_usize| {
+                        const v: sym.Nonterminals.Id = @intCast(v_usize);
+                        // Basically K(u, v) union= FIRST(beta)
+                        if (!scratch_active.isSet(v)) {
+                            scratch_active.set(v);
+                            scratch_bitsets[v].unsetAll(); // Clean scrap from previous rows
+                        }
+                        scratch_bitsets[v].setUnion(suffix_first.query(beta));
+                    }
+                }
+            }
+            // Populate predictions[u] with scratchpad data
+            // Allocate everything first.
+            const row = &predictions[u];
+            const num_entries: sym.Nonterminals.Id = @intCast(scratch_active.count()); // capped by # nt
+            row.* = try allocator.alloc(Prediction, num_entries);
+            errdefer allocator.free(row.*);
+            {
+                var row_i: sym.Nonterminals.Id = 0; // capped by # nt
+                errdefer {
+                    for (0..row_i) |i| {
+                        row.*[i].deinit(allocator);
+                    }
+                }
+                while (row_i < num_entries) : (row_i += 1) {
+                    row.*[row_i].edge_generate = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
+                }
+            }
+            var it_scratch = scratch_active.iterator(.{});
+            var entry_id: sym.Nonterminals.Id = 0; // capped by # nt
+            const null_reachability_u = null_reachability.get(u, null_tarjan);
+            while (it_scratch.next()) |v_usize| {
+                const v: sym.Nonterminals.Id = @intCast(v_usize);
+                const prediction = &row.*[entry_id];
+                prediction.v = v;
+                prediction.null_propagate = null_reachability_u.isSet(v);
+                @memcpy(prediction.edge_generate.masks, scratch_bitsets[v].masks);
+                entry_id += 1;
+            }
+        }
+        return .{ .n = n, .predictions = predictions.ptr };
     }
 };
 
