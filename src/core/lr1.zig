@@ -9,6 +9,7 @@ const cfg = @import("./cfg.zig");
 const bitset_mod = @import("./bitset.zig");
 const Bitset = bitset_mod.Bitset;
 const BitsetArray = bitset_mod.BitsetArray;
+const BitsetArrayList = bitset_mod.BitsetArrayList;
 
 /// If a `Symbol` is nullable from precomputed nullable analysis.
 pub fn symbol_nullable(symbol: cfg.Symbol, nullable_per_nonterminal: std.DynamicBitSetUnmanaged) bool {
@@ -118,9 +119,7 @@ pub const SuffixNullable = struct {
 ///
 /// For forward lookup (state ID => core set items): Store mapping from state
 /// ID to LR(0) core set ID, and mapping from state ID to lookahead sets for
-/// each item in that LR(0) core set. For hashing/allocation efficiency we pool
-/// ALL lookahead sets into a `[]usize`, using the `std.DynamicBitSetUnmanaged`
-/// wrapper only when manipulating it.
+/// each item in that LR(0) core set.
 ///
 /// For backward lookup: Use a hash set of state IDs. On lookup we compare the
 /// precomputed hash with the incoming (LR(0) core + lookahead sets) hash, and
@@ -130,29 +129,23 @@ pub const InternedStates = struct {
     /// Borrowed
     lr0_states: *const lr0.InternedStates,
     /// Pooled lookahead sets; all owned lookahead sets are here.
-    lookahead_arena: std.ArrayList(std.DynamicBitSetUnmanaged.MaskInt),
+    lookahead_arena: BitsetArrayList,
     /// Mapping from LR(1) state ID to LR(0) state (core set) ID
     lr0_core: std.ArrayList(lr0.InternedStates.Id),
     /// Mapping from LR(1) state ID to index offset into `lookahead_arena`
     /// indicating the lookahead sets for each LR(0) core item, in the sorted
-    /// order. So this actually contains x"LR(0) core set length" bitsets of
-    /// length of "number of terminals". They are stored continuously, with
-    /// *each individual bitset* padded with 0 (compatible with
-    /// `std.DynamicBitSetUnmanaged`). Fixed 0 padding also allows us to send
-    /// the entire memory block into the hasher.
+    /// order. Suppose offset is i, then from "i" to "i + LR(0) core set len"
+    /// are the lookahead sets corresponding to each item.
     lookahead_offset: std.ArrayList(usize),
     /// Reverse mapping as planned in struct doc.
     core_to_id: std.HashMapUnmanaged(Id, void, IdHashContext, std.hash_map.default_max_load_percentage),
-    /// Number of usize needed for one lookahead set. Length of `lookahead_arena`
-    /// is always a multiple of this. Its value is capped by # of terminals.
-    usize_per_lookahead_set: sym.Terminals.Id,
 
     /// LR(1) state ID type. At least as wide as LR(0)'s state ID type.
     pub const Id = lr0.InternedStates.Id;
 
     /// `lookahead_sets` is a packed array of bitsets as described above.
-    fn hashLr1Item(lr0_core: InternedStates.Id, lookahead_sets: []const std.DynamicBitSetUnmanaged.MaskInt) u64 {
-        return std.hash.Wyhash.hash(lr0_core, std.mem.sliceAsBytes(lookahead_sets));
+    fn hashLr1Item(lr0_core: InternedStates.Id, lookahead_sets: BitsetArray) u64 {
+        return std.hash.Wyhash.hash(lr0_core, std.mem.sliceAsBytes(lookahead_sets.all_masks));
     }
 
     /// Identity by the LR(1) core set content
@@ -161,9 +154,9 @@ pub const InternedStates = struct {
 
         pub fn hash(self: @This(), id: Id) u64 {
             const lr0_core = self.owner.lr0_core.items[id];
-            const chunk_length = self.owner.usize_per_lookahead_set * self.owner.lr0_states.coreOf(lr0_core).len;
+            const num_items = self.owner.lr0_states.coreOf(lr0_core).len;
             const lookahead_offset = self.owner.lookahead_offset.items[id];
-            return hashLr1Item(lr0_core, self.owner.lookahead_arena[lookahead_offset..][0..chunk_length]);
+            return hashLr1Item(lr0_core, self.owner.lookahead_arena.slice(lookahead_offset, lookahead_offset + num_items));
         }
 
         pub fn eql(self: @This(), x: Id, y: Id) bool {
@@ -173,44 +166,36 @@ pub const InternedStates = struct {
             const y_lr0_core = self.owner.lr0_core.items[y];
             if (x_lr0_core != y_lr0_core) // LR(0) ID already interned
                 return false;
-            const chunk_length = self.owner.usize_per_lookahead_set * self.owner.lr0_states.coreOf(x_lr0_core).len;
+            const num_items = self.owner.lr0_states.coreOf(x_lr0_core).len;
             const x_offset = self.owner.lookahead_offset.items[x];
             const y_offset = self.owner.lookahead_offset.items[y];
-            return std.mem.eql(
-                std.DynamicBitSetUnmanaged.MaskInt,
-                self.owner.lookahead_arena[x_offset..][0..chunk_length],
-                self.owner.lookahead_arena[y_offset..][0..chunk_length],
-            );
+            const x_lookahead_sets = self.owner.lookahead_arena.slice(x_offset, x_offset + num_items);
+            const y_lookahead_sets = self.owner.lookahead_arena.slice(y_offset, y_offset + num_items);
+            return x_lookahead_sets.eql(y_lookahead_sets);
         }
     };
 
     /// A candidate LR(1) item to intern / test against the hashmap.
     const CandidateItem = struct {
         lr0_core: InternedStates.Id,
-        /// Packed as described above.
-        lookahead_sets: [*]std.DynamicBitSetUnmanaged.MaskInt,
+        lookahead_sets: BitsetArray,
     };
 
     /// Context used when checking a candidate LR(1) item against the hashmap.
     const CandidateContext = struct {
         owner: *const InternedStates,
 
-        pub fn hash(self: @This(), candidate: CandidateItem) u64 {
-            const chunk_length = self.owner.usize_per_lookahead_set * self.owner.lr0_states.coreOf(candidate.lr0_core).len;
-            return hashLr1Item(candidate.lr0_core, candidate.lookahead_sets[0..chunk_length]);
+        pub fn hash(_: @This(), candidate: CandidateItem) u64 {
+            return hashLr1Item(candidate.lr0_core, candidate.lookahead_sets);
         }
 
         pub fn eql(self: @This(), candidate: CandidateItem, existing_id: Id) bool {
             const existing_lr0_core = self.owner.lr0_core.items[existing_id];
             if (candidate.lr0_core != existing_lr0_core)
                 return false;
-            const chunk_length = self.owner.usize_per_lookahead_set * self.owner.lr0_states.coreOf(existing_lr0_core).len;
+            const num_items = self.owner.lr0_states.coreOf(existing_lr0_core).len;
             const existing_offset = self.owner.lookahead_offset.items[existing_id];
-            return std.mem.eql(
-                std.DynamicBitSetUnmanaged.MaskInt,
-                candidate.lookahead_sets[0..chunk_length],
-                self.owner.lookahead_arena[existing_offset..][0..chunk_length],
-            );
+            return candidate.lookahead_sets.eql(self.owner.lookahead_arena.slice(existing_offset, existing_offset + num_items));
         }
     };
 
@@ -218,18 +203,17 @@ pub const InternedStates = struct {
         return .{
             .allocator = allocator,
             .lr0_states = lr0_states,
-            .lookahead_arena = .empty,
+            .lookahead_arena = .empty(num_terminals),
             .lr0_core = .empty,
             .lookahead_offset = .empty,
             .core_to_id = .empty,
-            .usize_per_lookahead_set = std.math.divCeil(sym.Terminals.Id, num_terminals, @as(comptime_int, @typeInfo(std.DynamicBitSetUnmanaged.MaskInt).int.bits)),
         };
     }
 
     /// Get LR(1) state ID from a LR(1) core set. Create a new state if not found.
     /// Input memory is borrowed.
-    pub fn intern(self: *@This(), lr0_core: InternedStates.Id, lookahead_sets: []const std.DynamicBitSetUnmanaged.MaskInt) std.mem.Allocator.Error!Id {
-        const candidate: CandidateItem = .{ .lr0_core = lr0_core, .lookahead_sets = lookahead_sets.ptr };
+    pub fn intern(self: *@This(), lr0_core: InternedStates.Id, lookahead_sets: BitsetArray) std.mem.Allocator.Error!Id {
+        const candidate: CandidateItem = .{ .lr0_core = lr0_core, .lookahead_sets = lookahead_sets };
         const gop = try self.core_to_id.getOrPutContextAdapted(self.allocator, candidate, CandidateContext{ .owner = self }, IdHashContext{ .owner = self });
         if (gop.found_existing) {
             return gop.key_ptr.*;

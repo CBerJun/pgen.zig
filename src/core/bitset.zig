@@ -131,17 +131,20 @@ pub const Bitset = struct {
     }
 };
 
-/// Static array of bitsets of the same length, packed together. Owned masks.
+/// Static slice of bitsets of the same length, packed together.
 pub const BitsetArray = struct {
     /// Bits per bitset
     bit_length: usize,
     /// All masks, owned by this object
     all_masks: []Bitset.MaskInt,
+    /// Number of bitsets in array
+    len: usize,
 
     pub fn init(allocator: std.mem.Allocator, n: usize, bit_length: usize) std.mem.Allocator.Error!@This() {
-        return .{ .bit_length = bit_length, .all_masks = try allocator.alloc(Bitset.MaskInt, n * Bitset.masksNeeded(bit_length)) };
+        return .{ .bit_length = bit_length, .all_masks = try allocator.alloc(Bitset.MaskInt, n * Bitset.masksNeeded(bit_length)), .len = n };
     }
 
+    /// Only call if all masks are owned and a single allocation.
     pub fn deinit(self: @This(), allocator: std.mem.Allocator) void {
         allocator.free(self.all_masks);
     }
@@ -154,5 +157,66 @@ pub const BitsetArray = struct {
 
     pub fn at(self: @This(), i: usize) Bitset {
         return .{ .masks = self.all_masks.ptr + (i * Bitset.masksNeeded(self.bit_length)) };
+    }
+
+    pub fn eql(self: @This(), other: @This()) bool {
+        std.debug.assert(self.bit_length == other.bit_length and self.len == other.len); // Must have equal shape
+        // We can do this since padding bits are deterministically 0.
+        return std.mem.eql(Bitset.MaskInt, self.all_masks, other.all_masks);
+    }
+
+    pub fn hash(self: @This()) u64 {
+        // We can do this since padding bits are deterministically 0.
+        return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(self.all_masks));
+    }
+};
+
+/// An array list of bitsets. Amortized constant time append.
+pub const BitsetArrayList = struct {
+    /// Bits per bitset
+    bit_length: usize,
+    /// All masks, owned by this object
+    all_masks: std.ArrayList(Bitset.MaskInt),
+    /// Number of bitsets in list.
+    len: usize,
+
+    pub fn empty(bit_length: usize) @This() {
+        return .{ .bit_length = bit_length, .all_masks = .empty, .len = 0 };
+    }
+
+    pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+        self.all_masks.deinit(allocator);
+        self.* = undefined;
+    }
+
+    /// Same invalidation rule as standard `std.ArrayList`.
+    pub fn items(self: @This()) BitsetArray {
+        return .{ .bit_length = self.bit_length, .all_masks = self.all_masks.items, .len = self.len };
+    }
+
+    fn appendMasks(self: *@This(), allocator: std.mem.Allocator, masks: []const Bitset.MaskInt) std.mem.Allocator.Error!void {
+        return self.all_masks.appendSlice(allocator, masks);
+    }
+
+    pub fn append(self: *@This(), allocator: std.mem.Allocator, bitset: Bitset) std.mem.Allocator.Error!void {
+        defer self.len += 1;
+        return self.appendMasks(allocator, bitset.getSlice(self.bit_length));
+    }
+
+    pub fn appendSlice(self: *@This(), allocator: std.mem.Allocator, bitsets: BitsetArray) std.mem.Allocator.Error!void {
+        std.debug.assert(bitsets.bit_length == self.bit_length);
+        defer self.len += bitsets.len;
+        return self.appendMasks(allocator, bitsets.all_masks);
+    }
+
+    pub fn at(self: @This(), i: usize) Bitset {
+        return self.items().at(i);
+    }
+
+    pub fn slice(self: @This(), lo: usize, hi: usize) BitsetArray {
+        std.debug.assert(lo <= hi);
+        const k = Bitset.masksNeeded(self.bit_length);
+        const sub_masks = self.all_masks.items[lo * k .. hi * k];
+        return .{ .bit_length = self.bit_length, .all_masks = sub_masks, .len = hi - lo };
     }
 };
