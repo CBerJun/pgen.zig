@@ -128,7 +128,7 @@ pub const SuffixNullable = struct {
 /// For forward lookup (state ID => core set items): Store mapping from state
 /// ID to LR(0) core set ID, and mapping from state ID to lookahead sets for
 /// each item in that LR(0) core set. For hashing/allocation efficiency we pool
-/// ALL lookahead sets into a `[]usize`, using the `std.DynamicBitsetUnmanaged`
+/// ALL lookahead sets into a `[]usize`, using the `std.DynamicBitSetUnmanaged`
 /// wrapper only when manipulating it.
 ///
 /// For backward lookup: Use a hash set of state IDs. On lookup we compare the
@@ -147,7 +147,7 @@ pub const InternedStates = struct {
     /// order. So this actually contains x"LR(0) core set length" bitsets of
     /// length of "number of terminals". They are stored continuously, with
     /// *each individual bitset* padded with 0 (compatible with
-    /// `std.DynamicBitsetUnmanaged`). Fixed 0 padding also allows us to send
+    /// `std.DynamicBitSetUnmanaged`). Fixed 0 padding also allows us to send
     /// the entire memory block into the hasher.
     lookahead_offset: std.ArrayList(usize),
     /// Reverse mapping as planned in struct doc.

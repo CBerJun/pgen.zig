@@ -173,7 +173,8 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
             var t_packed: std.ArrayList(StateId) = .empty;
             defer t_packed.deinit(allocator);
             // Ideally we'd use an `ArrayList` of `?StateId` but that'd waste
-            // many bytes per entry due to padding.
+            // many bytes per entry due to padding. We also cannot use the bitset
+            // from std since its resize does not guarantee amortized constant time.
             var t_packed_filled: GrowingBitset = .empty;
             defer t_packed_filled.deinit(allocator);
             // Pack the rows into tables
