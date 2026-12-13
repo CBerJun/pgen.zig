@@ -33,13 +33,18 @@ pub const Bitset = struct {
         return self;
     }
 
+    /// Borrowed masks from `std_bitset`.
+    pub fn fromStd(std_bitset: std.DynamicBitSetUnmanaged) @This() {
+        return .{ .masks = std_bitset.masks };
+    }
+
     /// Only call if you own `masks`, and that memory region is allocated on
     /// itself (so not a segment in a larger allocation).
     pub fn deinit(self: @This(), length: usize, allocator: std.mem.Allocator) void {
         allocator.free(self.getSlice(length));
     }
 
-    /// Missing from the std bitset.
+    /// Missing from the std bitset. Safe to call when `self` is uninitialized.
     pub fn assign(self: @This(), other: Bitset, length: usize) void {
         const k = masksNeeded(length);
         @memcpy(self.masks[0..k], other.masks[0..k]);
@@ -135,6 +140,10 @@ pub const BitsetArray = struct {
 
     pub fn init(allocator: std.mem.Allocator, n: usize, bit_length: usize) std.mem.Allocator.Error!@This() {
         return .{ .bit_length = bit_length, .all_masks = try allocator.alloc(Bitset.MaskInt, n * Bitset.masksNeeded(bit_length)) };
+    }
+
+    pub fn deinit(self: @This(), allocator: std.mem.Allocator) void {
+        allocator.free(self.all_masks);
     }
 
     pub fn initEmpty(allocator: std.mem.Allocator, n: usize, bit_length: usize) std.mem.Allocator.Error!@This() {
