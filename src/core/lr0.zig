@@ -763,6 +763,9 @@ pub const Automaton = struct {
         symbol: cfg.Symbol,
         /// The neighbor state. Undefined if `symbol` is EOI.
         state: InternedStates.Id,
+        // /// The sources of each core LR(0) item in the neighbor `state`: whether
+        // /// it's from a core item in the previous state, or from a closure item
+        // /// not part of the core.
     };
 
     pub fn deinit(self: *@This()) void {

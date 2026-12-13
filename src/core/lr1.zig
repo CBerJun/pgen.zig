@@ -2,6 +2,7 @@
 //! This builds on top of LR(0).
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 const lr0 = @import("./lr0.zig");
 const sym = @import("./sym.zig");
@@ -144,7 +145,7 @@ pub const InternedStates = struct {
     pub const Id = lr0.InternedStates.Id;
 
     /// `lookahead_sets` is a packed array of bitsets as described above.
-    fn hashLr1Item(lr0_core: InternedStates.Id, lookahead_sets: BitsetArray) u64 {
+    fn hashLr1Item(lr0_core: lr0.InternedStates.Id, lookahead_sets: BitsetArray) u64 {
         return std.hash.Wyhash.hash(lr0_core, std.mem.sliceAsBytes(lookahead_sets.all_masks));
     }
 
@@ -177,7 +178,7 @@ pub const InternedStates = struct {
 
     /// A candidate LR(1) item to intern / test against the hashmap.
     const CandidateItem = struct {
-        lr0_core: InternedStates.Id,
+        lr0_core: lr0.InternedStates.Id,
         lookahead_sets: BitsetArray,
     };
 
@@ -210,9 +211,17 @@ pub const InternedStates = struct {
         };
     }
 
+    pub fn deinit(self: *@This()) void {
+        self.lookahead_arena.deinit(self.allocator);
+        self.lr0_core.deinit(self.allocator);
+        self.lookahead_offset.deinit(self.allocator);
+        self.core_to_id.deinit(self.allocator);
+        self.* = undefined;
+    }
+
     /// Get LR(1) state ID from a LR(1) core set. Create a new state if not found.
     /// Input memory is borrowed.
-    pub fn intern(self: *@This(), lr0_core: InternedStates.Id, lookahead_sets: BitsetArray) std.mem.Allocator.Error!Id {
+    pub fn intern(self: *@This(), lr0_core: lr0.InternedStates.Id, lookahead_sets: BitsetArray) std.mem.Allocator.Error!Id {
         const candidate: CandidateItem = .{ .lr0_core = lr0_core, .lookahead_sets = lookahead_sets };
         const gop = try self.core_to_id.getOrPutContextAdapted(self.allocator, candidate, CandidateContext{ .owner = self }, IdHashContext{ .owner = self });
         if (gop.found_existing) {
@@ -225,6 +234,20 @@ pub const InternedStates = struct {
         try self.lookahead_arena.appendSlice(self.allocator, lookahead_sets);
         try self.lr0_core.append(self.allocator, lr0_core);
         return id;
+    }
+
+    pub fn count(self: @This()) usize {
+        return self.lr0_core.items.len;
+    }
+
+    /// Get the LR(1) core set associated with a state ID.
+    /// Output bitset is borrowed and should be treated as readonly.
+    pub fn at(self: @This(), id: Id, out_lr0_core: *lr0.InternedStates.Id, out_lookahead_sets: *BitsetArray) void {
+        std.debug.assert(id < self.count());
+        out_lr0_core.* = self.lr0_core.items[id];
+        const offset = self.lookahead_offset.items[id];
+        const num_items = self.lr0_states.coreOf(out_lr0_core.*).len;
+        out_lookahead_sets.* = self.lookahead_arena.slice(offset, offset + num_items);
     }
 };
 
@@ -283,7 +306,7 @@ pub const PrecomputedClosure = struct {
     n: sym.Nonterminals.Id,
     /// [u] is the effect of changing S[u]: it may affect at least 1 node, that
     /// is itself.
-    predictions: [*]const []const Prediction,
+    predictions: [*]const []Prediction,
 
     /// Effect of changing S[u] on S[v] for a certain v.
     const Prediction = struct {
@@ -310,8 +333,12 @@ pub const PrecomputedClosure = struct {
     pub fn query(
         self: @This(),
         S: BitsetArray,
+        /// If nt u is not already active, then S[u] is filled with 0 first,
+        /// then unioned with whatever that needs to be unioned to it, then it
+        /// is set.
+        S_active: *std.DynamicBitSetUnmanaged,
         source_lr0: lr0.CompactItems.Id,
-        source_la: std.DynamicBitSetUnmanaged, // this is the L
+        source_la: Bitset, // this is the L
         lr0_compact_items: lr0.CompactItems,
         suffix_first: SuffixFirst,
         suffix_nullable: SuffixNullable,
@@ -319,6 +346,9 @@ pub const PrecomputedClosure = struct {
         scratch_la: Bitset,
     ) void {
         const total_terminals = suffix_first.table.bit_length;
+        // An empty lookahead set means this item does not exist (impossible
+        // in fully productive grammar).
+        if (source_la.isEmpty(total_terminals)) return;
         // `source_lr0` is something like A -> alpha . B beta_0, `source_la` is L
         const src_info = lr0_compact_items.info[source_lr0];
         if (src_info == .end) return;
@@ -342,6 +372,10 @@ pub const PrecomputedClosure = struct {
         }
         for (self.predictions[B]) |prediction| {
             const dest = S.at(prediction.v);
+            if (!S_active.isSet(prediction.v)) {
+                S_active.set(prediction.v);
+                dest.clear(total_terminals);
+            }
             dest.setUnion(prediction.edge_generate, total_terminals);
             if (prediction.null_propagate)
                 dest.setUnion(initial_la, total_terminals);
@@ -467,6 +501,7 @@ pub const PrecomputedClosure = struct {
                 for (predictions[i]) |*p| {
                     p.deinit(allocator);
                 }
+                allocator.free(predictions[i]);
             }
         }
         while (u < n) : (u += 1) {
@@ -521,16 +556,125 @@ pub const PrecomputedClosure = struct {
         }
         return .{ .n = n, .predictions = predictions.ptr };
     }
+
+    pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+        const predictions = self.predictions[0..self.n];
+        for (predictions) |slice| {
+            for (slice) |*prediction| {
+                prediction.deinit(allocator);
+            }
+            allocator.free(slice);
+        }
+        allocator.free(predictions);
+        self.* = undefined;
+    }
 };
 
-// /// Canonical LR(1) builder. Relies on a built LR(0) automaton.
-// pub fn lr1(
-//     symbol_spec: sym.SymbolSpec,
-//     productions: cfg.CfgProductions,
-//     lr0_automaton: lr0.Automaton,
-//     comptime Backend: type,
-//     backend: *Backend,
-//     /// Always disabled on freestanding target
-//     debug_dump_states: bool,
-// ) (Backend.Error || std.mem.Allocator.Error)!void {
-// }
+/// Canonical LR(1) builder. Relies on a built LR(0) automaton. `backend` works
+/// in a very similar way as `lr0.lr0()`.
+///
+/// Backend must implement the following methods (`self: *Backend` omitted;
+/// note `InternedStates` here refers LR(1)'s, not LR(0)'s):
+/// ```
+/// fn beginTableGen(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, states: *const InternedStates, allocator: std.mem.Allocator) E!void
+/// fn beginState(id: InternedStates.Id) E!void
+/// fn acceptOnEoi() E!void
+/// fn reduce(terminals: Bitset, production: cfg.CfgProductions.Id) E!void
+/// fn goto(nt: sym.Nonterminals.Id, state: InternedStates.Id) E!void
+/// fn shift(terminal: sym.Terminals.Id, state: InternedStates.Id) E!void
+/// fn endTableGen() E!void
+/// ```
+/// where `E` is `Backend.Error || std.mem.Allocator.Error`.
+pub fn lr1(
+    symbol_spec: sym.SymbolSpec,
+    productions: cfg.CfgProductions,
+    lr0_automaton: lr0.Automaton,
+    compact_items: lr0.CompactItems,
+    suffix_first: SuffixFirst,
+    suffix_nullable: SuffixNullable,
+    comptime Backend: type,
+    backend: *Backend,
+    allocator: std.mem.Allocator,
+    /// Always disabled on freestanding target
+    debug_dump_states: bool,
+) (Backend.Error || std.mem.Allocator.Error)!void {
+    const T = symbol_spec.terminals.count;
+    const N = symbol_spec.nonterminals.count;
+    var states: InternedStates = .init(allocator, lr0_automaton.cores, T);
+    defer states.deinit();
+    var closure = try PrecomputedClosure.fromCfg(symbol_spec, productions, compact_items, suffix_first, suffix_nullable, allocator);
+    defer closure.deinit(allocator);
+
+    try backend.beginTableGen(&symbol_spec, &productions, &states, allocator);
+
+    // Scratchpad data structures
+    // General purpose scratchpad bitset of length `T`
+    var scratch_la = try Bitset.init(T, allocator);
+    defer scratch_la.deinit(T, allocator);
+    // See `PrecomputedClosure`. We compute a mapping from each nonterminal
+    // to a lookahead set per state. Each nonempty lookahead set means all
+    // productions for that nt should be added with that lookahead set into
+    // the closure of that state.
+    const closure_lookaheads = try BitsetArray.init(allocator, N, T);
+    defer closure_lookaheads.deinit(allocator);
+    // We need to reset `closure_lookaheads` each state, so this is a bitset
+    // tracking which nts have nonempty lookahead set, so that we can zero-
+    // init it before using if it's not already active. To lookup
+    // `closure_lookaheads`, you MUST check that nt is active first; otherwise
+    // return the empty set.
+    var closure_la_active = try std.DynamicBitSetUnmanaged.initEmpty(allocator, N);
+    defer closure_la_active.deinit(allocator);
+
+    // We process each state once, starting with 0 (entry state). New states
+    // are added with incrementing IDs while we process states.
+
+    // Add the entry state (augmented [S' -> . S, $]) labelled 0; the
+    // corresponding LR(0) core set is also labelled 0 (LR(0) automaton's entry).
+    scratch_la.clear(T);
+    scratch_la.set(symbol_spec.terminals.eoi, T);
+    try states.intern(0, .ofOne(scratch_la, T));
+
+    var state: InternedStates.Id = 0; // Current state we are working on
+    while (state < states.count()) : (state += 1) {
+        if (builtin.target.os.tag != .freestanding and debug_dump_states) {
+            // TODO: debug dump the state's core set.
+        }
+        try backend.beginState(state);
+        var lr0_state: lr0.InternedStates.Id = undefined;
+        var lookahead_sets: BitsetArray = undefined;
+        states.at(state, &lr0_state, &lookahead_sets);
+
+        // Iterate through the core set, a subset of closure
+        const lr0_core = lr0_automaton.cores.coreOf(lr0_state);
+        for (lr0_core, 0..) |lr0_item, item_index| {
+            const lookahead_set = lookahead_sets.at(item_index);
+            // This LR(1) item (with combined lookaheads) is given by
+            // `lr0_item` + `lookahead_set`.
+            var accept_on_eoi = false;
+            if (lr0_item == lr0.CompactItems.augmented_1) {
+                @branchHint(.unlikely);
+                std.debug.assert(!accept_on_eoi);
+                std.debug.assert(lookahead_set.count(T) == 1);
+                std.debug.assert(lookahead_set.isSet(symbol_spec.terminals.eoi, T));
+                accept_on_eoi = true;
+            } else {
+                switch (compact_items.info[lr0_item]) {
+                    .end => |production| try backend.reduce(lookahead_set, production),
+                    .midway => {
+                        compact_items.advanceDot(lr0_item); // with lookahead_set
+                    },
+                }
+            }
+        }
+
+        // Built the closure set implicitly (build `closure_lookaheads`).
+        closure_la_active.unsetAll(); // reset scratchpad
+        for (lr0_core, 0..) |lr0_item, item_index| {
+            const lookahead_set = lookahead_sets.at(item_index);
+            closure.query(closure_lookaheads, &closure_la_active, lr0_item, lookahead_set, compact_items, suffix_first, suffix_nullable, scratch_la);
+        }
+
+        // Explore the neighboring states of this state. Take advantage of the
+        // LR(0) automaton that we've already built.
+    }
+}

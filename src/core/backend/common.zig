@@ -16,6 +16,8 @@ pub const ReportedAction = union(enum) {
 /// A conflict reported to the user with additional information on context
 /// (i.e. core set of state). `Item` is set depending on whether it's LR(0)/SLR
 /// or LR(1)/LALR.
+/// TODO: LR(1) prefers storing lookaheads as packed bitsets, so this []Item
+/// model does not work.
 pub fn ReportedConflict(comptime Item: type) type {
     return struct {
         /// Owned slice

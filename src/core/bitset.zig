@@ -155,6 +155,11 @@ pub const BitsetArray = struct {
         return self;
     }
 
+    /// Array of length 1. Borrows `bitset`.
+    pub fn ofOne(bitset: Bitset, bit_length: usize) @This() {
+        return .{ .bit_length = bit_length, .all_masks = bitset.getSlice(bit_length), .len = 1 };
+    }
+
     pub fn at(self: @This(), i: usize) Bitset {
         return .{ .masks = self.all_masks.ptr + (i * Bitset.masksNeeded(self.bit_length)) };
     }
