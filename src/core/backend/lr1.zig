@@ -7,9 +7,11 @@ const non_lr0 = @import("./non_lr0.zig");
 const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
 const ActionHandler = @import("./action_handler.zig").ActionHandler;
 const Lr1ConflictHandler = @import("./conflict_handler.zig").Lr1ConflictHandler;
+const lr0_core = @import("../lr0.zig");
 const lr1_core = @import("../lr1.zig");
 const sym = @import("../sym.zig");
 const cfg = @import("../cfg.zig");
+const Bitset = @import("../bitset.zig").Bitset;
 
 /// Generic canonical LR(1) backend.
 pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler: type) type {
@@ -39,15 +41,56 @@ pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler
             self.conflict_handler.deinit();
         }
 
-        pub fn beginTableGen(self: *@This(), symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, states: *const lr1_core.InternedStates, allocator: std.mem.Allocator) Error!void {
+        pub fn beginTableGen(self: *@This(), symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, compact_items: *const lr0_core.CompactItems, states: *const lr1_core.InternedStates, allocator: std.mem.Allocator) Error!void {
             self.symbol_spec = symbol_spec;
             self.productions = productions;
             self.allocator = allocator;
-            // self.action_handler = try ActionHandler(ConflictResolver, lr1_core.InternedStates.Id).init(
-            //     self.allocator,
-            //     symbol_spec,
-            //     ??,
-            // );
+            self.action_handler = try ActionHandler(Lr1ConflictHandler, ConflictResolver, lr1_core.InternedStates.Id).init(
+                self.allocator,
+                symbol_spec,
+                &self.conflict_handler,
+            );
+            if (std.meta.hasMethod(GotoHandler, "begin")) {
+                // Optional GOTO handler initializer
+                try self.goto_handler.begin(allocator, symbol_spec);
+            }
+            self.conflict_handler = .{ .allocator = allocator, .conflict_resolver = self.conflict_resolver };
+            self.conflict_handler.beginTableGen(productions, compact_items, states);
+        }
+
+        pub fn beginState(self: *@This(), _: lr1_core.InternedStates.Id) Error!void {
+            try self.action_handler.newState(self.allocator);
+            try self.goto_handler.newState(self.allocator);
+            self.conflict_handler.beginState();
+        }
+        pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: lr1_core.InternedStates.Id) Error!void {
+            try self.goto_handler.goto(self.allocator, nt, state);
+        }
+        pub fn acceptOnEoi(self: *@This()) Error!void {
+            try self.action_handler.acceptOnEoi(self.allocator);
+        }
+        pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: lr1_core.InternedStates.Id) Error!void {
+            try self.action_handler.shift(self.allocator, terminal, state);
+        }
+        pub fn reduce(self: *@This(), lookahead: Bitset, production: cfg.CfgProductions.Id) Error!void {
+            const T = self.symbol_spec.?.terminals.count;
+            try self.action_handler.reduceMultiple(self.allocator, lookahead.toStd(T), production);
+        }
+        pub fn endTableGen(self: *@This()) Error!void {
+            const symbol_spec = self.symbol_spec.?;
+            try self.skeleton.writeProlog(symbol_spec, self.productions);
+            try self.action_handler.done(self.allocator);
+            const actions = self.action_handler.action_table.items;
+            try switch (self.action_packing) {
+                .@"packed" => non_lr0.actionTableToActionMethodPacked(lr1_core.InternedStates.Id, symbol_spec, actions, self.skeleton, self.allocator),
+                .nested_switch => non_lr0.actionTableToActionMethodSwitch(lr1_core.InternedStates.Id, symbol_spec, actions, self.skeleton),
+            };
+            if (try self.skeleton.implementListNonRejectTerminals()) {
+                try non_lr0.actionTableToListNonRejectTerminals(lr1_core.InternedStates.Id, self.skeleton, actions);
+                try self.skeleton.endMethod();
+            }
+            try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
+            try self.skeleton.writeEpilog(self.conflict_handler.state_counter);
         }
     };
 }

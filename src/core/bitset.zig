@@ -54,7 +54,7 @@ pub const Bitset = struct {
         return self.masks[0..masksNeeded(length)];
     }
 
-    fn toStd(self: @This(), length: usize) std.DynamicBitSetUnmanaged {
+    pub fn toStd(self: @This(), length: usize) std.DynamicBitSetUnmanaged {
         return .{ .bit_length = length, .masks = self.masks };
     }
 
