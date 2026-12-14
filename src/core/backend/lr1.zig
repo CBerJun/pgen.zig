@@ -17,7 +17,7 @@ const Bitset = @import("../bitset.zig").Bitset;
 pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler: type) type {
     return struct {
         skeleton: *ParserSkeleton,
-        action_handler: ActionHandler(ConflictResolver, lr1_core.InternedStates.Id) = undefined,
+        action_handler: ActionHandler(Lr1ConflictHandler, ConflictResolver, lr1_core.InternedStates.Id) = undefined,
         goto_handler: GotoHandler,
         conflict_resolver: ConflictResolver,
         conflict_handler: Lr1ConflictHandler(ConflictResolver) = undefined,

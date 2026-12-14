@@ -162,7 +162,7 @@ pub fn Lr1ConflictHandler(comptime ConflictResolver: type) type {
         pub const ResolutionError = error{LrConflict} || std.mem.Allocator.Error || (if (ConflictResolver == void) error{} else ConflictResolver.Error);
 
         /// Attempt to handle a *pending* reduce-reduce conflict *at current state*.
-        pub fn onReduceReduce(self: *@This(), reduce0: cfg.CfgProductions.Id, reduce1: cfg.CfgProductions.Id, lookahead: ?sym.Terminals.Id) ResolutionError!u1 {
+        pub fn onReduceReduce(self: *@This(), reduce0: cfg.CfgProductions.Id, reduce1: cfg.CfgProductions.Id, lookahead: sym.Terminals.Id) ResolutionError!u1 {
             if (ConflictResolver != void) {
                 if (try self.conflict_resolver.resolveReduceReduce(.{ self.productions.lhs[reduce0], self.productions.lhs[reduce1] })) |which| {
                     return which;
@@ -185,7 +185,7 @@ pub fn Lr1ConflictHandler(comptime ConflictResolver: type) type {
         }
 
         /// Report and store an *unresolved* conflict *at current state*.
-        pub fn report(self: *@This(), action1: common.ReportedAction, action2: common.ReportedAction, lookahead: ?sym.Terminals.Id) std.mem.Allocator.Error!void {
+        pub fn report(self: *@This(), action1: common.ReportedAction, action2: common.ReportedAction, lookahead: sym.Terminals.Id) std.mem.Allocator.Error!void {
             std.debug.assert(self.conflict_report == null);
             var lr0_state: lr0_core.InternedStates.Id = undefined;
             var lookahead_sets: bitset_mod.BitsetArray = undefined;

@@ -38,7 +38,8 @@ pub const SuffixFirst = struct {
         //   dp[a -> x_0 ... . x_k ...] =
         //     FIRST(x_k) union dp[a -> ... x_k . x_k+1 ...] if symbol_nullable(x_k)
         //     FIRST(x_k) otherwise
-        for (0..compact_items.totalProductions()) |prod_id| {
+        for (0..compact_items.totalProductions()) |prod_id_usize| {
+            const prod_id: cfg.CfgProductions.Id = @intCast(prod_id_usize);
             const first_item = compact_items.idOf(prod_id, 0);
             const last_item = compact_items.idOfLast(prod_id);
             var i = last_item - 1;
@@ -66,7 +67,7 @@ pub const SuffixFirst = struct {
 
     /// Query FIRST set of the symbol sequence after the dot in `item`.
     pub fn query(self: @This(), item: lr0.CompactItems.Id) Bitset {
-        std.debug.assert(item != lr0.CompactItems.Id.augmented_0 and item != lr0.CompactItems.Id.augmented_1);
+        std.debug.assert(item != lr0.CompactItems.augmented_0 and item != lr0.CompactItems.augmented_1);
         return self.table.at(item);
     }
 };
@@ -80,12 +81,13 @@ pub const SuffixNullable = struct {
     table: std.DynamicBitSetUnmanaged,
 
     pub fn init(compact_items: lr0.CompactItems, nullable_per_nonterminal: std.DynamicBitSetUnmanaged, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
-        const dp = try std.DynamicBitSetUnmanaged.initEmpty(allocator, compact_items.totalItems());
+        var dp = try std.DynamicBitSetUnmanaged.initEmpty(allocator, compact_items.totalItems());
         errdefer dp.deinit(allocator);
         // Base case: dp[a -> x_0 x_1 ... x_n .] = true (empty suffix)
         // Transition:
         //   dp[a -> x_0 ... . x_k ...] = dp[a -> ... x_k . x_k+1 ...] AND symbol_nullable(x_k)
-        for (0..compact_items.totalProductions()) |prod_id| {
+        for (0..compact_items.totalProductions()) |prod_id_usize| {
+            const prod_id: cfg.CfgProductions.Id = @intCast(prod_id_usize);
             const first_item = compact_items.idOf(prod_id, 0);
             const last_item = compact_items.idOfLast(prod_id);
             dp.set(last_item); // base case
@@ -109,7 +111,7 @@ pub const SuffixNullable = struct {
 
     /// Query if the symbol sequence after the dot in `item` is nullable (can derive epsilon).
     pub fn query(self: @This(), item: lr0.CompactItems.Id) bool {
-        std.debug.assert(item != lr0.CompactItems.Id.augmented_0 and item != lr0.CompactItems.Id.augmented_1);
+        std.debug.assert(item != lr0.CompactItems.augmented_0 and item != lr0.CompactItems.augmented_1);
         return self.table.isSet(item);
     }
 };
@@ -304,6 +306,8 @@ pub const PrecomputedClosure = struct {
     // We can now design the precomputed data structure (they're expensive):
     /// Number of nts
     n: sym.Nonterminals.Id,
+    /// Number of terminals
+    total_terminals: sym.Terminals.Id,
     /// [u] is the effect of changing S[u]: it may affect at least 1 node, that
     /// is itself.
     predictions: [*]const []Prediction,
@@ -321,8 +325,9 @@ pub const PrecomputedClosure = struct {
         /// Memory is owned.
         edge_generate: Bitset,
 
-        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
-            self.edge_generate.deinit(allocator);
+        /// T: total terminals
+        pub fn deinit(self: *@This(), T: sym.Terminals.Id, allocator: std.mem.Allocator) void {
+            self.edge_generate.deinit(T, allocator);
             self.* = undefined;
         }
     };
@@ -499,7 +504,7 @@ pub const PrecomputedClosure = struct {
         errdefer {
             for (0..u) |i| {
                 for (predictions[i]) |*p| {
-                    p.deinit(allocator);
+                    p.deinit(total_terminals, allocator);
                 }
                 allocator.free(predictions[i]);
             }
@@ -535,7 +540,7 @@ pub const PrecomputedClosure = struct {
                 var row_i: sym.Nonterminals.Id = 0; // capped by # nt
                 errdefer {
                     for (0..row_i) |i| {
-                        row.*[i].deinit(allocator);
+                        row.*[i].deinit(total_terminals, allocator);
                     }
                 }
                 while (row_i < num_entries) : (row_i += 1) {
@@ -554,14 +559,14 @@ pub const PrecomputedClosure = struct {
                 entry_id += 1;
             }
         }
-        return .{ .n = n, .predictions = predictions.ptr };
+        return .{ .n = n, .total_terminals = total_terminals, .predictions = predictions.ptr };
     }
 
     pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
         const predictions = self.predictions[0..self.n];
         for (predictions) |slice| {
             for (slice) |*prediction| {
-                prediction.deinit(allocator);
+                prediction.deinit(self.total_terminals, allocator);
             }
             allocator.free(slice);
         }
@@ -600,7 +605,7 @@ pub fn lr1(
 ) (Backend.Error || std.mem.Allocator.Error)!void {
     const T = symbol_spec.terminals.count;
     const N = symbol_spec.nonterminals.count;
-    var states: InternedStates = .init(allocator, lr0_automaton.cores, T);
+    var states: InternedStates = .init(allocator, &lr0_automaton.cores, T);
     defer states.deinit();
     var closure = try PrecomputedClosure.fromCfg(symbol_spec, productions, compact_items, suffix_first, suffix_nullable, allocator);
     defer closure.deinit(allocator);
@@ -632,7 +637,8 @@ pub fn lr1(
     // corresponding LR(0) core set is also labelled 0 (LR(0) automaton's entry).
     scratch_la.clear(T);
     scratch_la.set(symbol_spec.terminals.eoi, T);
-    try states.intern(0, .ofOne(scratch_la, T));
+    const entry_state_id = try states.intern(0, .ofOne(scratch_la, T));
+    std.debug.assert(entry_state_id == 0);
 
     var state: InternedStates.Id = 0; // Current state we are working on
     while (state < states.count()) : (state += 1) {

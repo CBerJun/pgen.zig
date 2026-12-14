@@ -12,6 +12,7 @@ const explain = @import("./explain.zig");
 pub const Algorithm = enum {
     lr0,
     slr,
+    lr1,
 };
 
 pub const Driver = struct {
@@ -184,15 +185,37 @@ pub const Driver = struct {
             .list_accepted = self.config.list_accepted,
         });
         const has_cr_runtime = conflict_resolver != null;
+
         switch (self.config.algorithm) {
             // Trick to force `algo` to be comptime available.
-            inline else => |algo| {
+            inline .lr0, .slr => |algo| {
+                // LR(0) family
                 switch (has_cr_runtime) {
                     // Well, the trick again.
                     inline else => |has_cr| {
                         switch (self.config.packing) {
                             inline else => |packing| {
-                                try self.goBackend(algo, has_cr, packing, conflict_resolver, &parser_skeleton, &ds, &cfg_managed, compact_items, tarjan, first_reachability, sym_diagnostic);
+                                try self.goLr0(algo, has_cr, packing, conflict_resolver, &parser_skeleton, &ds, &cfg_managed, compact_items, tarjan, first_reachability, sym_diagnostic);
+                            },
+                        }
+                    },
+                }
+            },
+            .lr1 => {
+                var lr0_automaton = try pgen_core.lr0.Automaton.fromCfg(cfg_managed.symbol_spec, cfg_managed.productions, compact_items, tarjan, first_reachability, self.allocator);
+                defer lr0_automaton.deinit();
+                const lr0_nullable = try ds.getNullable();
+                const lr0_first = try ds.getFirstSet();
+                var suffix_first = try pgen_core.lr1.SuffixFirst.init(compact_items, cfg_managed.symbol_spec.terminals.count, lr0_nullable, lr0_first, self.allocator);
+                defer suffix_first.deinit(self.allocator);
+                var suffix_nullable = try pgen_core.lr1.SuffixNullable.init(compact_items, lr0_nullable, self.allocator);
+                defer suffix_nullable.deinit(self.allocator);
+                switch (has_cr_runtime) {
+                    // Well, the trick again.
+                    inline else => |has_cr| {
+                        switch (self.config.packing) {
+                            inline else => |packing| {
+                                try self.goLr1(has_cr, packing, conflict_resolver, &parser_skeleton, &cfg_managed, lr0_automaton, compact_items, suffix_first, suffix_nullable, sym_diagnostic);
                             },
                         }
                     },
@@ -205,7 +228,7 @@ pub const Driver = struct {
     /// This exists so we don't have a too-deep indent level
     /// Note that this function will be expanded several times during comptime
     /// evaluation! So put minimal logic here to reduce code size.
-    fn goBackend(
+    fn goLr0(
         self: @This(),
         comptime algo: Algorithm,
         comptime has_cr: bool,
@@ -270,6 +293,58 @@ pub const Driver = struct {
                     sym_diagnostic,
                     cr,
                 );
+                break :blk error.GrammarError;
+            },
+            else => |e| e,
+        };
+    }
+
+    fn goLr1(
+        self: @This(),
+        comptime has_cr: bool,
+        comptime packing: pgen_core.backend.PackingTag,
+        conflict_resolver: anytype,
+        parser_skeleton: *pgen_core.backend.ParserSkeleton,
+        cfg_managed: *pgen_core.ast2cfg.CfgManaged,
+        lr0_automaton: pgen_core.lr0.Automaton,
+        compact_items: pgen_core.lr0.CompactItems,
+        suffix_first: pgen_core.lr1.SuffixFirst,
+        suffix_nullable: pgen_core.lr1.SuffixNullable,
+        sym_diagnostic: pgen_core.sym.DiagnosticInfo,
+    ) Error!void {
+        const cr_passed = if (has_cr) conflict_resolver.? else {};
+        const ConflictResolver = @TypeOf(cr_passed);
+        const StateId = pgen_core.lr1.InternedStates.Id;
+        const goto_handler = if (packing == .@"packed") pgen_core.backend.PackerGotoHandler(StateId){} else pgen_core.backend.SwitchGotoHandler(StateId){};
+        const GotoHandler = @TypeOf(goto_handler);
+        var backend = pgen_core.backend.CanonicalLr1Backend(ConflictResolver, GotoHandler){
+            .skeleton = parser_skeleton,
+            .goto_handler = goto_handler,
+            .conflict_resolver = cr_passed,
+            .action_packing = packing,
+        };
+        pgen_core.lr1.lr1(
+            cfg_managed.symbol_spec,
+            cfg_managed.productions,
+            lr0_automaton,
+            compact_items,
+            suffix_first,
+            suffix_nullable,
+            @TypeOf(backend),
+            &backend,
+            self.allocator,
+            self.config.dump_states,
+        ) catch |err| return switch (err) {
+            error.LrConflict => blk: {
+                // TODO: message repeats lr0's
+                try self.stderr.writeAll(
+                    \\table gen conflict: grammar is ambiguous or not compatible with the selected algorithm
+                    \\
+                );
+                var cr = backend.conflict_handler.getOwnedReport().?;
+                defer cr.deinit(self.allocator);
+                // TODO: explain.conflictLr1
+                _ = sym_diagnostic;
                 break :blk error.GrammarError;
             },
             else => |e| e,
