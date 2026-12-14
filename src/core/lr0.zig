@@ -596,6 +596,8 @@ pub fn lr0(
     /// Always disabled on freestanding target
     debug_dump_states: bool,
 ) (Backend.Error || std.mem.Allocator.Error)!void {
+    // Are we building the automaton for LR(1) purpose? Hacky.
+    const lr1_hack = Backend == Automaton.Backend;
     var cores: InternedStates = .init(allocator);
     defer {
         if (retained_cores) |ptr| {
@@ -626,6 +628,8 @@ pub fn lr0(
     // using the item before dot for each one. All items are distinct.
     var neighbor_core_combined = try std.ArrayList(CompactItems.Id).initCapacity(allocator, compact_items.totalItems());
     defer neighbor_core_combined.deinit(allocator);
+    var neighbor_source = if (lr1_hack) try allocator.alloc(Automaton.Edge.ItemSource, compact_items.totalItems()) else &.{};
+    defer if (lr1_hack) allocator.free(neighbor_source);
 
     // The "work list" always consists of states labelled from `state` to
     // `total_state-1` (inclusive). For each state in work list, we find the
@@ -654,7 +658,7 @@ pub fn lr0(
 
         // Iterate through core set, which is a subset of closure
         var accept_on_eoi = false;
-        for (core_set) |core_item| {
+        for (core_set, 0..) |core_item, core_item_index| {
             if (core_item == CompactItems.augmented_1) {
                 @branchHint(.unlikely);
                 std.debug.assert(!accept_on_eoi);
@@ -662,7 +666,10 @@ pub fn lr0(
             } else {
                 switch (compact_items.info[core_item]) {
                     .end => |production| try backend.reduce(production),
-                    .midway => neighbor_core_combined.appendAssumeCapacity(compact_items.advanceDot(core_item)),
+                    .midway => {
+                        if (lr1_hack) neighbor_source[neighbor_core_combined.items.len] = .{ .core = @intCast(core_item_index) };
+                        neighbor_core_combined.appendAssumeCapacity(compact_items.advanceDot(core_item));
+                    },
                 }
             }
         }
@@ -678,6 +685,7 @@ pub fn lr0(
                 if (rule.rhs.len == 0) {
                     try backend.reduce(rule.id);
                 } else {
+                    if (lr1_hack) neighbor_source[neighbor_core_combined.items.len] = .{ .closure = @intCast(nt) };
                     neighbor_core_combined.appendAssumeCapacity(compact_items.idOf(rule.id, 1));
                 }
             }
@@ -695,7 +703,7 @@ pub fn lr0(
         // compare function! That'd require a merge of the items derived from
         // core and the items derived from closure though (merging two sorted
         // sequences).
-        std.mem.sortUnstable(CompactItems.Id, neighbor_core_combined.items, compact_items, struct {
+        const cmp = struct {
             pub fn cmp(context: CompactItems, x: CompactItems.Id, y: CompactItems.Id) bool {
                 const a = context.symbolBeforeDot(x);
                 const b = context.symbolBeforeDot(y);
@@ -711,7 +719,28 @@ pub fn lr0(
                     },
                 };
             }
-        }.cmp);
+        }.cmp;
+        if (lr1_hack) {
+            const SortContext = struct {
+                compact_items: CompactItems,
+                ncc: []CompactItems.Id,
+                sources: []Automaton.Edge.ItemSource,
+                pub fn lessThan(self: @This(), i: usize, j: usize) bool {
+                    return cmp(self.compact_items, self.ncc[i], self.ncc[j]);
+                }
+                pub fn swap(self: @This(), i: usize, j: usize) void {
+                    std.mem.swap(self.ncc + i, self.ncc + j);
+                    std.mem.swap(self.sources + i, self.sources + j);
+                }
+            };
+            std.mem.sortUnstableContext(0, neighbor_core_combined.items.len, SortContext{
+                .compact_items = compact_items,
+                .ncc = neighbor_core_combined.items,
+                .sources = neighbor_source,
+            });
+        } else {
+            std.mem.sortUnstable(CompactItems.Id, neighbor_core_combined.items, compact_items, cmp);
+        }
 
         var i: usize = 0;
         const N = neighbor_core_combined.items.len;
@@ -739,10 +768,19 @@ pub fn lr0(
                     try states.append(allocator, arena_core);
                 }
                 const to_state = gop.value_ptr.*;
-                switch (pass) {
-                    0 => try backend.shift(symbol.terminal, to_state),
-                    1 => try backend.goto(symbol.nonterminal, to_state),
-                    else => unreachable,
+                if (lr1_hack) {
+                    const source = neighbor_source[i..j];
+                    switch (pass) {
+                        0 => try backend.shift(symbol.terminal, to_state, source),
+                        1 => try backend.goto(symbol.nonterminal, to_state, source),
+                        else => unreachable,
+                    }
+                } else {
+                    switch (pass) {
+                        0 => try backend.shift(symbol.terminal, to_state),
+                        1 => try backend.goto(symbol.nonterminal, to_state),
+                        else => unreachable,
+                    }
                 }
                 i = j;
             }
@@ -759,7 +797,7 @@ pub const Automaton = struct {
     /// Core of each state, owned
     cores: InternedStates,
     /// Adjacency list, items owned by `arena`, list owned by `arena.child_allocator`.
-    /// Edges with terminal as `symbol` are all at the front.
+    /// Edges with terminal as `symbol` are all at the front for a certain row.
     succ: std.ArrayList([]const Edge),
     arena: std.heap.ArenaAllocator,
 
@@ -769,14 +807,20 @@ pub const Automaton = struct {
         symbol: cfg.Symbol,
         /// The neighbor state. Undefined if `symbol` is EOI.
         state: InternedStates.Id,
-        // /// The sources of each core LR(0) item in the neighbor `state`: whether
-        // /// it's from a core item in the previous state, or from a closure item
-        // /// not part of the core.
-        // sources: []const ItemSource,
+        /// The sources of each core LR(0) item in the neighbor `state`: whether
+        /// it's from a core item in the previous state, or from a closure item
+        /// not part of the core.
+        sources: []const ItemSource,
 
-        // pub const ItemSource = union(enum) {
-        //     core:
-        // };
+        pub const ItemSource = union(enum) {
+            /// This item comes from a core item in the source state. The value
+            /// is the *index* of that item in the source state's sorted core set.
+            /// Its value is of course, capped by the total # of items.
+            core: CompactItems.Id,
+            /// This item comes from a non-core item in the source state. The
+            /// value is the LHS of that non-core item.
+            closure: sym.Nonterminals.Id,
+        };
     };
 
     pub fn deinit(self: *@This()) void {
@@ -808,6 +852,9 @@ pub const Automaton = struct {
         fn allocator(self: @This()) std.mem.Allocator {
             return self.automaton.arena.child_allocator;
         }
+        fn arena(self: @This()) std.mem.Allocator {
+            return self.automaton.arena.allocator();
+        }
         pub fn beginTableGen(self: *@This(), symbol_spec: *const sym.SymbolSpec, _: *const cfg.CfgProductions, _: *const CompactItems, _: *const std.ArrayList([]const CompactItems.Id), _: std.mem.Allocator) Error!void {
             self.eoi = symbol_spec.terminals.eoi;
         }
@@ -818,7 +865,7 @@ pub const Automaton = struct {
                 return;
             }
             const gpa = self.allocator();
-            const slice = try self.automaton.arena.allocator().dupe(Edge, self.current_succ.items);
+            const slice = try self.arena().dupe(Edge, self.current_succ.items);
             try self.automaton.succ.append(gpa, slice);
             self.current_succ.clearRetainingCapacity();
         }
@@ -829,11 +876,14 @@ pub const Automaton = struct {
             try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = self.eoi }, .state = undefined });
         }
         pub fn reduce(_: @This(), _: cfg.CfgProductions.Id) Error!void {}
-        pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: InternedStates.Id) std.mem.Allocator.Error!void {
-            try self.current_succ.append(self.allocator(), .{ .symbol = .{ .nonterminal = nt }, .state = state });
+        // goto and shift have hacks in `lr0`, thus the different parameter list.
+        pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: InternedStates.Id, source: []Edge.ItemSource) std.mem.Allocator.Error!void {
+            const sources_copy = try self.arena().dupe(Edge.ItemSource, source);
+            try self.current_succ.append(self.allocator(), .{ .symbol = .{ .nonterminal = nt }, .state = state, .sources = sources_copy });
         }
-        pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: InternedStates.Id) std.mem.Allocator.Error!void {
-            try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = terminal }, .state = state });
+        pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: InternedStates.Id, source: []Edge.ItemSource) std.mem.Allocator.Error!void {
+            const sources_copy = try self.arena().dupe(Edge.ItemSource, source);
+            try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = terminal }, .state = state, .sources = sources_copy });
         }
         pub fn endTableGen(self: *@This()) std.mem.Allocator.Error!void {
             try self.potentialEndOfPreviousRow();
