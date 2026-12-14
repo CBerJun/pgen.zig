@@ -6,6 +6,7 @@ const common = @import("./common.zig");
 const non_lr0 = @import("./non_lr0.zig");
 const ParserSkeleton = @import("./skeleton.zig").ParserSkeleton;
 const ActionHandler = @import("./action_handler.zig").ActionHandler;
+const Lr1ConflictHandler = @import("./conflict_handler.zig").Lr1ConflictHandler;
 const lr1_core = @import("../lr1.zig");
 const sym = @import("../sym.zig");
 const cfg = @import("../cfg.zig");
@@ -17,6 +18,7 @@ pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler
         action_handler: ActionHandler(ConflictResolver, lr1_core.InternedStates.Id) = undefined,
         goto_handler: GotoHandler,
         conflict_resolver: ConflictResolver,
+        conflict_handler: Lr1ConflictHandler(ConflictResolver) = undefined,
         /// Packing preference for ACTION table
         action_packing: common.PackingTag,
         // Internal fields:
@@ -34,6 +36,7 @@ pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler
             self.symbol_spec = null;
             self.action_handler.free(self.allocator);
             self.goto_handler.free(self.allocator);
+            self.conflict_handler.deinit();
         }
 
         pub fn beginTableGen(self: *@This(), symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, states: *const lr1_core.InternedStates, allocator: std.mem.Allocator) Error!void {

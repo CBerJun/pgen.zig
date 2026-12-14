@@ -18,7 +18,7 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
         skeleton: *ParserSkeleton,
         /// Precomputed FOLLOW sets for SLR
         follow_sets: *const lr0_core.DpBasedSets,
-        action_handler: ActionHandler(ConflictResolver, lr0_core.InternedStates.Id) = undefined,
+        action_handler: ActionHandler(Lr0ConflictHandler, ConflictResolver, lr0_core.InternedStates.Id) = undefined,
         goto_handler: GotoHandler,
         conflict_resolver: ConflictResolver,
         conflict_handler: Lr0ConflictHandler(ConflictResolver) = undefined,
@@ -46,7 +46,7 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             self.allocator = allocator;
             self.symbol_spec = symbol_spec;
             self.productions = productions;
-            self.action_handler = try ActionHandler(ConflictResolver, lr0_core.InternedStates.Id).init(
+            self.action_handler = try ActionHandler(Lr0ConflictHandler, ConflictResolver, lr0_core.InternedStates.Id).init(
                 self.allocator,
                 symbol_spec,
                 &self.conflict_handler,

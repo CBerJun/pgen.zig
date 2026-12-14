@@ -1,18 +1,17 @@
 //! Shared ACTION table code emission logic for non-LR(0) algorithms.
 const std = @import("std");
 
-const Lr0ConflictHandler = @import("./conflict_handler.zig").Lr0ConflictHandler;
 const common = @import("./common.zig");
 const non_lr0 = @import("./non_lr0.zig");
 const sym = @import("../sym.zig");
 const cfg = @import("../cfg.zig");
 
 /// Specialized `ActionHandler(void)`.
-fn ActionHandlerNoConflict(comptime StateId: type) type {
+fn ActionHandlerNoConflict(comptime ConflictHandler: fn (comptime type) type, comptime StateId: type) type {
     return struct {
         symbol_spec: *const sym.SymbolSpec,
         /// Borrowed
-        conflict_handler: *Lr0ConflictHandler(void),
+        conflict_handler: *ConflictHandler(void),
 
         // --- Internal
         /// ACTION[state][terminal]
@@ -62,7 +61,7 @@ fn ActionHandlerNoConflict(comptime StateId: type) type {
             }
         };
 
-        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *Lr0ConflictHandler(void)) std.mem.Allocator.Error!@This() {
+        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *ConflictHandler(void)) std.mem.Allocator.Error!@This() {
             const building_row = try BuildingActionRow.init(allocator, symbol_spec.terminals.count);
             errdefer building_row.deinit(allocator);
             return .{
@@ -149,16 +148,16 @@ fn ActionHandlerNoConflict(comptime StateId: type) type {
 
 /// Emit Zig code to handle any LR-style ACTION table. A `ConflictResolver`
 /// of `void` means no conflict resolution.
-pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) type {
+pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime ConflictResolver: type, comptime StateId: type) type {
     if (ConflictResolver == void) {
         // We have specialized the case when no conflict resolution is needed
         // (optimized code/data model).
-        return ActionHandlerNoConflict(StateId);
+        return ActionHandlerNoConflict(ConflictHandler, StateId);
     }
     return struct {
         symbol_spec: *const sym.SymbolSpec,
         /// Borrowed
-        conflict_handler: *Lr0ConflictHandler(ConflictResolver),
+        conflict_handler: *ConflictHandler(ConflictResolver),
         /// ACTION[state][terminal]
         action_table: std.ArrayList(non_lr0.ActionRow(StateId)),
 
@@ -292,7 +291,7 @@ pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) ty
             }
         };
 
-        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *Lr0ConflictHandler(ConflictResolver)) std.mem.Allocator.Error!@This() {
+        pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *ConflictHandler(ConflictResolver)) std.mem.Allocator.Error!@This() {
             const lazy = try allocator.alloc(LazyEntry, symbol_spec.terminals.count);
             errdefer allocator.free(lazy);
             const has_lazy = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
@@ -350,7 +349,7 @@ pub fn ActionHandler(comptime ConflictResolver: type, comptime StateId: type) ty
                     if (existing.state == state) {
                         // Oops, reduce-reduce conflict!
                         const reduce_group = self.current_row.getReduce(existing.group_index);
-                        const which = try self.conflict_handler.onReduceReduce(reduce_group.production, production, @intCast(terminal));
+                        const which: u1 = try self.conflict_handler.onReduceReduce(reduce_group.production, production, @intCast(terminal));
                         if (which == 1) {
                             // Replace with new reduce
                             reduce_group.lookaheads.unset(terminal);
