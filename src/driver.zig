@@ -261,7 +261,7 @@ pub const Driver = struct {
                 // allocated by the allocator we pass into `lr0.lr0()`.
                 var cr = backend.conflict_handler.getOwnedReport().?;
                 defer cr.free(self.allocator);
-                try explain.conflict(
+                try explain.conflictLr0(
                     self.allocator,
                     pgen_core.lr0.Item,
                     self.stderr,

@@ -196,14 +196,14 @@ const NonterminalExplainer = struct {
     }
 };
 
-pub fn conflict(
+pub fn conflictLr0(
     scrap_allocator: std.mem.Allocator,
     comptime Item: type,
     writer: *std.Io.Writer,
     symbol_spec: pgen_core.sym.SymbolSpec,
     productions: pgen_core.cfg.CfgProductions,
     sym_diagnostic: ?pgen_core.sym.DiagnosticInfo,
-    report: pgen_core.backend.ReportedConflict(Item),
+    report: pgen_core.backend.Lr0ConflictReport,
 ) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
     var cfg_dumper = try CfgDumper.init(scrap_allocator, symbol_spec, productions, sym_diagnostic);
     defer cfg_dumper.deinit();

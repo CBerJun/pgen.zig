@@ -576,7 +576,7 @@ pub const PrecomputedClosure = struct {
 /// Backend must implement the following methods (`self: *Backend` omitted;
 /// note `InternedStates` here refers LR(1)'s, not LR(0)'s):
 /// ```
-/// fn beginTableGen(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, states: *const InternedStates, allocator: std.mem.Allocator) E!void
+/// fn beginTableGen(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, lr0_compact_items: *const lr0.CompactItems, states: *const InternedStates, allocator: std.mem.Allocator) E!void
 /// fn beginState(id: InternedStates.Id) E!void
 /// fn acceptOnEoi() E!void
 /// fn reduce(terminals: Bitset, production: cfg.CfgProductions.Id) E!void
@@ -605,7 +605,7 @@ pub fn lr1(
     var closure = try PrecomputedClosure.fromCfg(symbol_spec, productions, compact_items, suffix_first, suffix_nullable, allocator);
     defer closure.deinit(allocator);
 
-    try backend.beginTableGen(&symbol_spec, &productions, &states, allocator);
+    try backend.beginTableGen(&symbol_spec, &productions, &compact_items, &states, allocator);
 
     // Scratchpad data structures
     // General purpose scratchpad bitset of length `T`
