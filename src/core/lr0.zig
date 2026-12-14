@@ -690,6 +690,11 @@ pub fn lr0(
         // Sort the entire `neighbor_core_combined` by the symbol before each
         // item's dot. This groups all rules with the same prev symbol together
         // and saves us from using a hashmap!
+        // TODO: If we can get item IDs to follow `CompactItems.idSort` in
+        // `neighbor_core_combined`, then a stable sort would do with a simpler
+        // compare function! That'd require a merge of the items derived from
+        // core and the items derived from closure though (merging two sorted
+        // sequences).
         std.mem.sortUnstable(CompactItems.Id, neighbor_core_combined.items, compact_items, struct {
             pub fn cmp(context: CompactItems, x: CompactItems.Id, y: CompactItems.Id) bool {
                 const a = context.symbolBeforeDot(x);
@@ -697,12 +702,12 @@ pub fn lr0(
                 // Make terminals come first so shift calls are before goto
                 return switch (a) {
                     .terminal => |t0| switch (b) {
-                        .terminal => |t1| t0 < t1,
+                        .terminal => |t1| t0 < t1 or (t0 == t1 and CompactItems.idSort({}, x, y)),
                         .nonterminal => true,
                     },
                     .nonterminal => |n0| switch (b) {
                         .terminal => false,
-                        .nonterminal => |n1| n0 < n1,
+                        .nonterminal => |n1| n0 < n1 or (n0 == n1 and CompactItems.idSort({}, x, y)),
                     },
                 };
             }
@@ -722,7 +727,8 @@ pub fn lr0(
                     j += 1;
                 }
                 const core = neighbor_core_combined.items[i..j]; // Core set of this neighbor
-                std.mem.sortUnstable(CompactItems.Id, core, {}, CompactItems.idSort);
+                // `core` is already sorted by `CompactItems.idSort` when we
+                // sorted the entire `neighbor_core_combined`.
                 // Use `getOrPutAdapted` so we set the `key_ptr` ourself
                 const gop = try states_map.getOrPutAdapted(allocator, core, CompactItems.SetHashContext{});
                 if (!gop.found_existing) {
@@ -766,6 +772,11 @@ pub const Automaton = struct {
         // /// The sources of each core LR(0) item in the neighbor `state`: whether
         // /// it's from a core item in the previous state, or from a closure item
         // /// not part of the core.
+        // sources: []const ItemSource,
+
+        // pub const ItemSource = union(enum) {
+        //     core:
+        // };
     };
 
     pub fn deinit(self: *@This()) void {
