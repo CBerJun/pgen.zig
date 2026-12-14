@@ -174,6 +174,11 @@ pub const BitsetArray = struct {
         // We can do this since padding bits are deterministically 0.
         return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(self.all_masks));
     }
+
+    /// If every single bitset in `self` is empty.
+    pub fn allEmpty(self: @This()) bool {
+        return std.mem.allEqual(Bitset.MaskInt, self.all_masks, 0);
+    }
 };
 
 /// An array list of bitsets. Amortized constant time append.

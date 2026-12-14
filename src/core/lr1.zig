@@ -644,13 +644,13 @@ pub fn lr1(
         var lookahead_sets: BitsetArray = undefined;
         states.at(state, &lr0_state, &lookahead_sets);
 
-        // Iterate through the core set, a subset of closure
+        // Iterate through the core set, a subset of closure, finding any reduces.
+        var accept_on_eoi = false;
         const lr0_core = lr0_automaton.cores.coreOf(lr0_state);
         for (lr0_core, 0..) |lr0_item, item_index| {
             const lookahead_set = lookahead_sets.at(item_index);
             // This LR(1) item (with combined lookaheads) is given by
             // `lr0_item` + `lookahead_set`.
-            var accept_on_eoi = false;
             if (lr0_item == lr0.CompactItems.augmented_1) {
                 @branchHint(.unlikely);
                 std.debug.assert(!accept_on_eoi);
@@ -660,9 +660,7 @@ pub fn lr1(
             } else {
                 switch (compact_items.info[lr0_item]) {
                     .end => |production| try backend.reduce(lookahead_set, production),
-                    .midway => {
-                        compact_items.advanceDot(lr0_item); // with lookahead_set
-                    },
+                    .midway => {},
                 }
             }
         }
@@ -674,7 +672,60 @@ pub fn lr1(
             closure.query(closure_lookaheads, &closure_la_active, lr0_item, lookahead_set, compact_items, suffix_first, suffix_nullable, scratch_la);
         }
 
+        // Iterate through the closure, finding any reduces
+        var nt_it = closure_la_active.iterator(.{});
+        while (nt_it.next()) |nt| {
+            const la = closure_lookaheads.at(nt);
+            var it = productions.of(symbol_spec, @intCast(nt));
+            while (it.next()) |rule| {
+                // Dot is always at position 0 for non-core closure item
+                if (rule.rhs.len == 0) {
+                    try backend.reduce(la, rule.id);
+                }
+            }
+        }
+
+        if (accept_on_eoi) {
+            try backend.acceptOnEoi();
+        }
+
         // Explore the neighboring states of this state. Take advantage of the
-        // LR(0) automaton that we've already built.
+        // LR(0) automaton that we've already built (and the dirty hacks we used
+        // in `lr0` function :).
+        // The outgoing transitions are exactly the same as the LR(0) automaton,
+        // but we need to fill in the lookahead sets for each neighbor.
+        // Note `lr0.Automaton.succ` guarantees that it puts all the terminal
+        // edges first, then the nonterminal edges, so that all goto comes after
+        // shifts.
+        for (lr0_automaton.succ.items[lr0_state]) |edge| {
+            // TODO: refactor `InternedStates.intern` so that we don't need to
+            // copy a bunch of bitsets into a contiguous block.
+            const neighbor_lr0_core = lr0_automaton.cores.coreOf(edge.state);
+            const neighbor_lookahead_sets = try BitsetArray.init(allocator, neighbor_lr0_core.len, T);
+            defer neighbor_lookahead_sets.deinit(allocator);
+            for (edge.sources, 0..) |source, neighbor_index| {
+                const la = switch (source) {
+                    .core => |index| lookahead_sets.at(index),
+                    .closure => |lhs| blk: {
+                        // Empty, which shouldn't happen unless there's
+                        // unproductive nts.
+                        if (!closure_la_active.isSet(lhs)) continue;
+                        break :blk closure_lookaheads.at(lhs);
+                    },
+                };
+                neighbor_lookahead_sets.at(neighbor_index).assign(la, T);
+            }
+            if (neighbor_lookahead_sets.allEmpty()) {
+                // Can only happen if there's unproductive nts.
+                continue;
+            }
+            const neighbor_state = try states.intern(edge.state, neighbor_lookahead_sets);
+            try switch (edge.symbol) {
+                .terminal => |terminal| backend.shift(terminal, neighbor_state),
+                .nonterminal => |edge_nt| backend.goto(edge_nt, neighbor_state),
+            };
+        }
     }
+
+    try backend.endTableGen();
 }
