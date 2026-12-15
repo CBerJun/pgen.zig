@@ -129,6 +129,18 @@ pub const Bitset = struct {
         var x = self.toStd(length);
         x.setUnion(other.toStd(length));
     }
+
+    pub fn debugDump(self: @This(), length: usize) void {
+        std.debug.print("Bitset(", .{});
+        var it = self.iterator(length, .{});
+        var first = true;
+        while (it.next()) |i| {
+            if (!first) std.debug.print(", ", .{});
+            std.debug.print("{}", .{i});
+            first = false;
+        }
+        std.debug.print(")", .{});
+    }
 };
 
 /// Static slice of bitsets of the same length, packed together.

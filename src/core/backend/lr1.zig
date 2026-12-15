@@ -58,22 +58,29 @@ pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler
             self.conflict_handler.beginTableGen(productions, compact_items, states);
         }
 
-        pub fn beginState(self: *@This(), _: lr1_core.InternedStates.Id) Error!void {
+        pub fn beginState(self: *@This(), id: lr1_core.InternedStates.Id) Error!void {
+            std.debug.print("beginState {}\n", .{id});
             try self.action_handler.newState(self.allocator);
             try self.goto_handler.newState(self.allocator);
             self.conflict_handler.beginState();
         }
         pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: lr1_core.InternedStates.Id) Error!void {
+            std.debug.print("goto {} {}\n", .{ nt, state });
             try self.goto_handler.goto(self.allocator, nt, state);
         }
         pub fn acceptOnEoi(self: *@This()) Error!void {
+            std.debug.print("acceptOnEoi\n", .{});
             try self.action_handler.acceptOnEoi(self.allocator);
         }
         pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: lr1_core.InternedStates.Id) Error!void {
+            std.debug.print("shift {} {}\n", .{ terminal, state });
             try self.action_handler.shift(self.allocator, terminal, state);
         }
         pub fn reduce(self: *@This(), lookahead: Bitset, production: cfg.CfgProductions.Id) Error!void {
             const T = self.symbol_spec.?.terminals.count;
+            std.debug.print("reduce ", .{});
+            lookahead.debugDump(T);
+            std.debug.print(" {}\n", .{production});
             try self.action_handler.reduceMultiple(self.allocator, lookahead.toStd(T), production);
         }
         pub fn endTableGen(self: *@This()) Error!void {
