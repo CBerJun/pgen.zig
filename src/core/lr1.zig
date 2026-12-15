@@ -57,6 +57,12 @@ pub const SuffixFirst = struct {
                 }
             }
         }
+        // Augmented S' -> . S has a meaningful suffix FIRST: FIRST(S).
+        const entry_nt = compact_items.info[lr0.CompactItems.augmented_0].midway.nonterminal;
+        dp.at(lr0.CompactItems.augmented_0).assign(.fromStd(first_of_nonterminal.get(entry_nt)), total_terminals);
+        // Augmented S' -> S . is just like any other item whose dot is at the
+        // end: the empty set; it's already 0-inited.
+        std.debug.assert(dp.at(lr0.CompactItems.augmented_1).isEmpty(total_terminals));
         return .{ .table = dp };
     }
 
@@ -67,7 +73,6 @@ pub const SuffixFirst = struct {
 
     /// Query FIRST set of the symbol sequence after the dot in `item`.
     pub fn query(self: @This(), item: lr0.CompactItems.Id) Bitset {
-        std.debug.assert(item != lr0.CompactItems.augmented_0 and item != lr0.CompactItems.augmented_1);
         return self.table.at(item);
     }
 };
