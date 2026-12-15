@@ -27,7 +27,7 @@ pub fn symbol_nullable(symbol: cfg.Symbol, nullable_per_nonterminal: std.Dynamic
 pub const SuffixFirst = struct {
     /// The table is indexed by an LR(0) item ID. An entry corresponds to the
     /// FIRST set of the suffix after dot in that item. The bitset's length is
-    /// number of terminals. For now, **augmented items give undefined value**.
+    /// number of terminals.
     table: BitsetArray,
 
     pub fn init(compact_items: lr0.CompactItems, total_terminals: sym.Terminals.Id, nullable_per_nonterminal: std.DynamicBitSetUnmanaged, first_of_nonterminal: lr0.DpBasedSets, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
@@ -82,7 +82,6 @@ pub const SuffixFirst = struct {
 /// table first.
 pub const SuffixNullable = struct {
     /// The table is indexed by an LR(0) item ID, same as FIRST above.
-    /// Augmented items give undefined value.
     table: std.DynamicBitSetUnmanaged,
 
     pub fn init(compact_items: lr0.CompactItems, nullable_per_nonterminal: std.DynamicBitSetUnmanaged, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
@@ -106,6 +105,12 @@ pub const SuffixNullable = struct {
                 }
             }
         }
+        // For augmented S' -> . S, suffix nullable is just nullable(S)
+        const entry_nt = compact_items.info[lr0.CompactItems.augmented_0].midway.nonterminal;
+        if (nullable_per_nonterminal.isSet(entry_nt))
+            dp.set(lr0.CompactItems.augmented_0);
+        // For augmented S' -> S ., suffix is always epsilon
+        dp.set(lr0.CompactItems.augmented_1);
         return .{ .table = dp };
     }
 
@@ -116,7 +121,6 @@ pub const SuffixNullable = struct {
 
     /// Query if the symbol sequence after the dot in `item` is nullable (can derive epsilon).
     pub fn query(self: @This(), item: lr0.CompactItems.Id) bool {
-        std.debug.assert(item != lr0.CompactItems.augmented_0 and item != lr0.CompactItems.augmented_1);
         return self.table.isSet(item);
     }
 };
