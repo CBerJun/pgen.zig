@@ -198,6 +198,16 @@ pub const BitsetArray = struct {
     pub fn allEmpty(self: @This()) bool {
         return std.mem.allEqual(Bitset.MaskInt, self.all_masks, 0);
     }
+
+    pub fn debugDump(self: @This()) void {
+        std.debug.print("BitsetArray[", .{});
+        for (0..self.len) |i| {
+            self.at(i).debugDump(self.bit_length);
+            if (i < self.len - 1)
+                std.debug.print(", ", .{});
+        }
+        std.debug.print("]", .{});
+    }
 };
 
 /// An array list of bitsets. Amortized constant time append.
