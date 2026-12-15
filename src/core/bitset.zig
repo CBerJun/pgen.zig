@@ -134,6 +134,7 @@ pub const Bitset = struct {
         std.debug.print("Bitset(", .{});
         var it = self.iterator(length, .{});
         var first = true;
+        it.start();
         while (it.next()) |i| {
             if (!first) std.debug.print(", ", .{});
             std.debug.print("{}", .{i});
