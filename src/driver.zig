@@ -322,6 +322,7 @@ pub const Driver = struct {
             .conflict_resolver = cr_passed,
             .action_packing = packing,
         };
+        defer backend.free();
         pgen_core.lr1.lr1(
             cfg_managed.symbol_spec,
             cfg_managed.productions,
