@@ -360,6 +360,9 @@ pub const PrecomputedClosure = struct {
         scratch_la: Bitset,
     ) void {
         const total_terminals = suffix_first.table.bit_length;
+        std.debug.print("query closure lr0_item={} la=", .{source_lr0});
+        source_la.debugDump(total_terminals);
+        std.debug.print("\n", .{});
         // An empty lookahead set means this item does not exist (impossible
         // in fully productive grammar).
         if (source_la.isEmpty(total_terminals)) return;
@@ -658,12 +661,22 @@ pub fn lr1(
         var lr0_state: lr0.InternedStates.Id = undefined;
         var lookahead_sets: BitsetArray = undefined;
         states.at(state, &lr0_state, &lookahead_sets);
+        std.debug.print("la arena {} ", .{state});
+        states.lookahead_arena.items().debugDump();
+        std.debug.print("\n", .{});
 
         // Iterate through the core set, a subset of closure, finding any reduces.
         var accept_on_eoi = false;
         const lr0_core = lr0_automaton.cores.coreOf(lr0_state);
         for (lr0_core, 0..) |lr0_item, item_index| {
+            std.debug.print("li {} {} {}\n", .{ state, lr0_state, item_index });
             const lookahead_set = lookahead_sets.at(item_index);
+            if (lr0_state == 1) {
+                lookahead_sets.debugDump();
+                std.debug.print("\n", .{});
+                lookahead_set.debugDump(T);
+                std.debug.print("\n", .{});
+            }
             // This LR(1) item (with combined lookaheads) is given by
             // `lr0_item` + `lookahead_set`.
             if (lr0_item == lr0.CompactItems.augmented_1) {
@@ -719,16 +732,28 @@ pub fn lr1(
             const neighbor_lookahead_sets = try BitsetArray.init(allocator, neighbor_lr0_core.len, T);
             defer neighbor_lookahead_sets.deinit(allocator);
             for (edge.sources, 0..) |source, neighbor_index| {
-                const la = switch (source) {
-                    .core => |index| lookahead_sets.at(index),
-                    .closure => |lhs| blk: {
-                        // Empty, which shouldn't happen unless there's
-                        // unproductive nts.
-                        if (!closure_la_active.isSet(lhs)) continue;
-                        break :blk closure_lookaheads.at(lhs);
+                std.debug.print("edge ->{} src {}", .{ edge.state, neighbor_index });
+                const neighbor_la = neighbor_lookahead_sets.at(neighbor_index);
+                defer {
+                    std.debug.print(" la=", .{});
+                    neighbor_la.debugDump(T);
+                    defer std.debug.print("\n", .{});
+                }
+                switch (source) {
+                    .core => |index| {
+                        std.debug.print(" core index={}", .{index});
+                        neighbor_la.assign(lookahead_sets.at(index), T);
                     },
-                };
-                neighbor_lookahead_sets.at(neighbor_index).assign(la, T);
+                    .closure => |lhs| {
+                        std.debug.print(" closure lhs={}", .{lhs});
+                        if (closure_la_active.isSet(lhs)) {
+                            neighbor_la.assign(closure_lookaheads.at(lhs), T);
+                        } else {
+                            // Shouldn't happen unless there's unproductive nts.
+                            neighbor_la.clear(T);
+                        }
+                    },
+                }
             }
             if (neighbor_lookahead_sets.allEmpty()) {
                 // Can only happen if there's unproductive nts.
