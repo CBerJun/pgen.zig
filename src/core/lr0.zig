@@ -692,14 +692,7 @@ pub fn lr0(
         }
 
         if (accept_on_eoi) {
-            if (lr1_hack) {
-                // There is only 1 item in the entry state and that is the
-                // S' -> S augmented item.
-                const sources = [_]Automaton.Edge.ItemSource{.{ .core = 0 }};
-                try backend.acceptOnEoi(&sources);
-            } else {
-                try backend.acceptOnEoi();
-            }
+            try backend.acceptOnEoi();
         }
 
         // Sort the entire `neighbor_core_combined` by the symbol before each
@@ -879,12 +872,9 @@ pub const Automaton = struct {
         pub fn beginState(self: *@This()) std.mem.Allocator.Error!void {
             try self.potentialEndOfPreviousRow();
         }
-        // goto, shift, acceptOnEoi have hacks in `lr0`, thus the different parameter list.
-        pub fn acceptOnEoi(self: *@This(), source: []const Edge.ItemSource) std.mem.Allocator.Error!void {
-            const sources_copy = try self.arena().dupe(Edge.ItemSource, source);
-            try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = self.eoi }, .state = undefined, .sources = sources_copy });
-        }
+        pub fn acceptOnEoi(_: @This()) std.mem.Allocator.Error!void {}
         pub fn reduce(_: @This(), _: cfg.CfgProductions.Id) Error!void {}
+        // `goto`, `shift` have hacks in `lr0`, thus the different parameter list.
         pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: InternedStates.Id, source: []const Edge.ItemSource) std.mem.Allocator.Error!void {
             const sources_copy = try self.arena().dupe(Edge.ItemSource, source);
             try self.current_succ.append(self.allocator(), .{ .symbol = .{ .nonterminal = nt }, .state = state, .sources = sources_copy });
