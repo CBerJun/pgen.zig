@@ -46,7 +46,7 @@ const CliParser = struct {
         \\Option list:
         \\    --                End of option list signal
         \\    -o/-out FILE      Output file
-        \\    -a ALGORITHM      Table gen algorithm to use (slr (default), lr0)
+        \\    -a ALGORITHM      Table gen algorithm to use (slr (default), lr0, lr1)
         \\    -cst-owns-token   If set, `CSTNode`s will own the passed in tokens. There is implication on mem management. See generated source's doc.
         \\    -token-extra CODE Extra source code to add into the `Token` struct
         \\    -rr-resolver TAG  Reduce-reduce conflict resolver (graph_scan (default), dp)

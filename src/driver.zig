@@ -225,6 +225,8 @@ pub const Driver = struct {
         try self.output.flush();
     }
 
+    const conflict_error_message = "table gen conflict: grammar is ambiguous or not compatible with the selected algorithm\n";
+
     /// This exists so we don't have a too-deep indent level
     /// Note that this function will be expanded several times during comptime
     /// evaluation! So put minimal logic here to reduce code size.
@@ -276,10 +278,7 @@ pub const Driver = struct {
             self.config.dump_states,
         ) catch |err| return switch (err) {
             error.LrConflict => blk: {
-                try self.stderr.writeAll(
-                    \\table gen conflict: grammar is ambiguous or not compatible with the selected algorithm
-                    \\
-                );
+                try self.stderr.writeAll(conflict_error_message);
                 // All our backends have `conflict_handler`, and the report is
                 // allocated by the allocator we pass into `lr0.lr0()`.
                 var cr = backend.conflict_handler.getOwnedReport().?;
@@ -336,11 +335,7 @@ pub const Driver = struct {
             self.config.dump_states,
         ) catch |err| return switch (err) {
             error.LrConflict => blk: {
-                // TODO: message repeats lr0's
-                try self.stderr.writeAll(
-                    \\table gen conflict: grammar is ambiguous or not compatible with the selected algorithm
-                    \\
-                );
+                try self.stderr.writeAll(conflict_error_message);
                 var cr = backend.conflict_handler.getOwnedReport().?;
                 defer cr.deinit(self.allocator);
                 // TODO: explain.conflictLr1

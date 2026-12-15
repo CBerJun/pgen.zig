@@ -1,6 +1,6 @@
 # pgen.zig
 
-**Work-in-progress**: This repo is in early stage of development. It currently supports only LR(0) and SLR.
+**Work-in-progress**: This repo is in early stage of development. It currently supports only LR(0) and SLR. (Canonical) LR(1) now exists in code and CLI, but it is unstable.
 
 This is an [LR parser generator](https://en.wikipedia.org/wiki/Compiler-compiler) for Zig.
 
