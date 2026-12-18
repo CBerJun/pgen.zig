@@ -252,6 +252,7 @@ pub const BitsetArrayList = struct {
         return self.items().at(i);
     }
 
+    /// Same invalidation rule as `items`.
     pub fn slice(self: @This(), lo: usize, hi: usize) BitsetArray {
         std.debug.assert(lo <= hi);
         const k = Bitset.masksNeeded(self.bit_length);

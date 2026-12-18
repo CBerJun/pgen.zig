@@ -73,14 +73,16 @@ pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler
             try self.action_handler.acceptOnEoi(self.allocator);
         }
         pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: lr1_core.InternedStates.Id) Error!void {
-            std.debug.print("shift {} {}\n", .{ terminal, state });
+            std.debug.print("shift la={} state={}\n", .{ terminal, state });
+            errdefer std.debug.print("maybe S/R conflict\n", .{});
             try self.action_handler.shift(self.allocator, terminal, state);
         }
         pub fn reduce(self: *@This(), lookahead: Bitset, production: cfg.CfgProductions.Id) Error!void {
+            errdefer std.debug.print("maybe R/R conflict\n", .{});
             const T = self.symbol_spec.?.terminals.count;
-            std.debug.print("reduce ", .{});
+            std.debug.print("reduce la=", .{});
             lookahead.debugDump(T);
-            std.debug.print(" {}\n", .{production});
+            std.debug.print(" production={}\n", .{production});
             try self.action_handler.reduceMultiple(self.allocator, lookahead.toStd(T), production);
         }
         pub fn endTableGen(self: *@This()) Error!void {

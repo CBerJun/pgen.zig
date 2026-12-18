@@ -230,13 +230,20 @@ pub const InternedStates = struct {
         self.* = undefined;
     }
 
+    pub const InternResult = struct {
+        /// The interned state's ID
+        id: Id,
+        /// Whether this was a newly added state
+        new: bool,
+    };
+
     /// Get LR(1) state ID from a LR(1) core set. Create a new state if not found.
     /// Input memory is borrowed.
-    pub fn intern(self: *@This(), lr0_core: lr0.InternedStates.Id, lookahead_sets: BitsetArray) std.mem.Allocator.Error!Id {
+    pub fn intern(self: *@This(), lr0_core: lr0.InternedStates.Id, lookahead_sets: BitsetArray) std.mem.Allocator.Error!InternResult {
         const candidate: CandidateItem = .{ .lr0_core = lr0_core, .lookahead_sets = lookahead_sets };
         const gop = try self.core_to_id.getOrPutContextAdapted(self.allocator, candidate, CandidateContext{ .owner = self }, IdHashContext{ .owner = self });
         if (gop.found_existing) {
-            return gop.key_ptr.*;
+            return .{ .id = gop.key_ptr.*, .new = false };
         }
         // New state: allocate space for it
         const id: Id = @intCast(self.lr0_core.items.len);
@@ -244,7 +251,7 @@ pub const InternedStates = struct {
         try self.lookahead_offset.append(self.allocator, self.lookahead_arena.len);
         try self.lookahead_arena.appendSlice(self.allocator, lookahead_sets);
         try self.lr0_core.append(self.allocator, lr0_core);
-        return id;
+        return .{ .id = id, .new = true };
     }
 
     pub fn count(self: @This()) usize {
@@ -253,6 +260,7 @@ pub const InternedStates = struct {
 
     /// Get the LR(1) core set associated with a state ID.
     /// Output bitset is borrowed and should be treated as readonly.
+    /// `out_lookahead_sets` CAN BE INVALIDATED IF YOU ADD STATE!
     pub fn at(self: @This(), id: Id, out_lr0_core: *lr0.InternedStates.Id, out_lookahead_sets: *BitsetArray) void {
         std.debug.assert(id < self.count());
         out_lr0_core.* = self.lr0_core.items[id];
@@ -676,8 +684,8 @@ pub fn lr1(
     // corresponding LR(0) core set is also labelled 0 (LR(0) automaton's entry).
     scratch_la.clear(T);
     scratch_la.set(symbol_spec.terminals.eoi, T);
-    const entry_state_id = try states.intern(0, .ofOne(scratch_la, T));
-    std.debug.assert(entry_state_id == 0);
+    const entry_intern = try states.intern(0, .ofOne(scratch_la, T));
+    std.debug.assert(entry_intern.id == 0 and entry_intern.new);
 
     var state: InternedStates.Id = 0; // Current state we are working on
     while (state < states.count()) : (state += 1) {
@@ -686,11 +694,8 @@ pub fn lr1(
         }
         try backend.beginState(state);
         var lr0_state: lr0.InternedStates.Id = undefined;
-        var lookahead_sets: BitsetArray = undefined;
+        var lookahead_sets: BitsetArray = undefined; // MUST RENEW WHEN NEW STATE IS ADDED
         states.at(state, &lr0_state, &lookahead_sets);
-        std.debug.print("la arena {} ", .{state});
-        states.lookahead_arena.items().debugDump();
-        std.debug.print("\n", .{});
 
         // Iterate through the core set, a subset of closure, finding any reduces.
         var accept_on_eoi = false;
@@ -698,7 +703,7 @@ pub fn lr1(
         std.debug.print("core iteration start state={} lr0_state={}\n", .{ state, lr0_state });
         for (lr0_core, 0..) |lr0_item, item_index| {
             const lookahead_set = lookahead_sets.at(item_index);
-            std.debug.print("core item i={} lr0_item={} la=", .{ lr0_item, item_index });
+            std.debug.print("core item i={} lr0_item={} la=", .{ item_index, lr0_item });
             lookahead_set.debugDump(T);
             std.debug.print("\n", .{});
             // This LR(1) item (with combined lookaheads) is given by
@@ -755,7 +760,7 @@ pub fn lr1(
             const neighbor_lr0_core = lr0_automaton.cores.coreOf(edge.state);
             const neighbor_lookahead_sets = try BitsetArray.init(allocator, neighbor_lr0_core.len, T);
             defer neighbor_lookahead_sets.deinit(allocator);
-            std.debug.print("edge to state {}\n", .{edge.state});
+            std.debug.print("edge to LR(0) state {}\n", .{edge.state});
             for (edge.sources, 0..) |source, neighbor_index| {
                 std.debug.print("neighbor i={} src=", .{neighbor_index});
                 const neighbor_la = neighbor_lookahead_sets.at(neighbor_index);
@@ -784,7 +789,13 @@ pub fn lr1(
                 // Can only happen if there's unproductive nts.
                 continue;
             }
-            const neighbor_state = try states.intern(edge.state, neighbor_lookahead_sets);
+            const intern_result = try states.intern(edge.state, neighbor_lookahead_sets);
+            const neighbor_state = intern_result.id;
+            if (intern_result.new) {
+                // Renew `lookahead_sets`; `lr0_state` won't change.
+                states.at(state, &lr0_state, &lookahead_sets);
+                std.debug.print("spawned new state {}\n", .{neighbor_state});
+            }
             try switch (edge.symbol) {
                 .terminal => |terminal| backend.shift(terminal, neighbor_state),
                 .nonterminal => |edge_nt| backend.goto(edge_nt, neighbor_state),
