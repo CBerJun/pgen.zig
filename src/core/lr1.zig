@@ -467,7 +467,12 @@ pub const PrecomputedClosure = struct {
         // Edge to the LR(0) item whose symbol sequence after dot is the beta
         const edge_to_beta: [][]lr0.CompactItems.Id = try allocator.alloc([]lr0.CompactItems.Id, n);
         @memset(edge_to_beta, &.{});
-        defer allocator.free(edge_to_beta);
+        defer {
+            for (edge_to_beta) |items| {
+                allocator.free(items);
+            }
+            allocator.free(edge_to_beta);
+        }
         // TODO: do not explicitly build `graph_null` once we refactor digraph.zig
         // to become more flexible (would require edge iteration contract, kind
         // of annoying). PERHAPS do an abstract graph "interface" thingy?
