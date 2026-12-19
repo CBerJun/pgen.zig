@@ -86,7 +86,7 @@ pub const RRResolverTag = enum {
 /// Limit the max # of priority rules
 pub const RRSize = u32;
 
-const RRGraph = digraph.Digraph(sym.Nonterminals.Id, RRSize);
+const RRGraph = digraph.AbstractDigraph(digraph.Digraph(sym.Nonterminals.Id, RRSize, void));
 
 /// The reduce-reduce priority is more complicated since we're basically given
 /// a bunch of irreflexive, transitive relations, and we need answer online
@@ -96,30 +96,26 @@ const RRGraph = digraph.Digraph(sym.Nonterminals.Id, RRSize);
 /// algorithm with no preprocessing, O(V+E) time per query.
 pub const ReduceReduceBuilder = struct {
     allocator: std.mem.Allocator,
-    /// Adjacency of graph in which there is an edge u -> v iff u > v.
-    succ: []std.ArrayList(sym.Nonterminals.Id),
-    /// If `succ` ownership has been successfully transferred
-    succ_transferred: bool,
+    /// Edge u -> v iff u > v.
+    graph: RRGraph,
+    /// If `graph` ownership has been successfully transferred
+    graph_transferred: bool,
     /// See `retrieve`; set on error, owned, set to empty slice when transferred
     cycle_nodes: []sym.Nonterminals.Id,
 
     pub fn init(num_nt: sym.Nonterminals.Id, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
-        const succ = try allocator.alloc(std.ArrayList(sym.Nonterminals.Id), num_nt);
-        @memset(succ, .empty);
+        const graph_impl = try RRGraph.Impl.empty(num_nt, allocator);
         return .{
             .allocator = allocator,
-            .succ = succ,
-            .succ_transferred = false,
+            .graph = .{ .impl = graph_impl },
+            .graph_transferred = false,
             .cycle_nodes = &.{},
         };
     }
 
     pub fn deinit(self: *@This()) void {
-        if (!self.succ_transferred) {
-            for (self.succ) |*al| {
-                al.deinit(self.allocator);
-            }
-            self.allocator.free(self.succ);
+        if (!self.graph_transferred) {
+            self.graph.impl.deinit(self.allocator);
         }
         self.allocator.free(self.cycle_nodes);
         self.* = undefined;
@@ -135,29 +131,21 @@ pub const ReduceReduceBuilder = struct {
         //   a > b > c > d
         //   x > b > c > y
         // Is quite readable.
-        try self.succ[lhs].append(self.allocator, rhs);
+        try self.graph.impl.addEdge(self.allocator, lhs, rhs);
     }
 
     /// Return `InconsistentRank` if rank between nonterminals is inconsistent
     /// e.g. a>b; b>c; c>a. `T` is the resolver implementation.
     pub fn retrieve(self: *@This(), resolver: RRResolverTag) (error{InconsistentRank} || std.mem.Allocator.Error)!RRResolverOwned {
-        // Use `empty` not `withSize` so that on error cleanup works correctly
-        var graph = try RRGraph.empty(@intCast(self.succ.len), self.allocator);
-        errdefer graph.free(self.allocator);
-        for (self.succ, 0..) |*al, i| {
-            graph.succ[i] = try al.toOwnedSlice(self.allocator);
-        }
-        self.allocator.free(self.succ);
-        self.succ = undefined;
-        self.succ_transferred = true;
         // Check for cycles in the digraph, and topological sort
-        const top_order = try self.allocator.alloc(sym.Nonterminals.Id, graph.n);
+        const n = self.graph.impl.numVertices();
+        const top_order = try self.allocator.alloc(sym.Nonterminals.Id, n);
         defer self.allocator.free(top_order);
-        const degree = try self.allocator.alloc(RRSize, graph.n);
+        const degree = try self.allocator.alloc(RRSize, n);
         defer self.allocator.free(degree);
-        if ((try graph.topologicalSort(self.allocator, top_order.ptr, degree.ptr)) < graph.n) {
+        if ((try self.graph.topologicalSort(self.allocator, top_order.ptr, degree.ptr)) < n) {
             // Cycle detected, find an example cycle
-            self.cycle_nodes = try graph.exampleCycle(self.allocator, degree.ptr);
+            self.cycle_nodes = try self.graph.exampleCycle(self.allocator, degree.ptr);
             return error.InconsistentRank;
         }
         switch (resolver) {
@@ -167,7 +155,8 @@ pub const ReduceReduceBuilder = struct {
                     .graph_scan => GraphScanRRResolver,
                     .dp => DpRRResolver,
                 };
-                const impl = try T.init(graph, top_order.ptr, self.allocator);
+                const impl = try T.init(self.graph, top_order.ptr, self.allocator);
+                self.graph_transferred = true;
                 return RRResolverOwned.fromImplementation(T, impl, self.allocator);
             },
         }
@@ -188,18 +177,19 @@ pub const GraphScanRRResolver = struct {
 
     /// `graph` is transferred, `top_order` borrowed
     pub fn init(graph: RRGraph, top_order: [*]sym.Nonterminals.Id, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+        const n = graph.impl.numVertices();
         // Precompute `top_rank` from `top_order`
-        var top_rank = try allocator.alloc(sym.Nonterminals.Id, graph.n);
+        var top_rank = try allocator.alloc(sym.Nonterminals.Id, n);
         errdefer allocator.free(top_rank);
-        for (0..graph.n) |i| {
+        for (0..n) |i| {
             top_rank[top_order[i]] = @intCast(i);
         }
         return .{ .graph = graph, .top_rank = top_rank.ptr, .allocator = allocator };
     }
 
     pub fn deinit(self: *@This()) void {
-        self.graph.free(self.allocator);
-        self.allocator.free(self.top_rank[0..self.graph.n]);
+        self.allocator.free(self.top_rank[0..self.graph.impl.numVertices()]);
+        self.graph.impl.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -251,47 +241,48 @@ pub const DpRRResolver = struct {
     /// `graph` is transferred, `top_order` borrowed
     pub fn init(graph: RRGraph, top_order: [*]sym.Nonterminals.Id, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
         // `graph` no longer needed once precomputed `lookup`.
-        defer graph.free(allocator);
+        defer graph.impl.deinit(allocator);
+        const num_nt = graph.impl.numVertices();
         // Find nonterminals that are related to reduce-reduce resolution
-        var vertex_map = try allocator.alloc(Vertex, graph.n);
+        var vertex_map = try allocator.alloc(Vertex, num_nt);
         errdefer allocator.free(vertex_map);
         // First store whether a vertex is relevant in `vertex_map`.
         @memset(vertex_map, 0);
-        for (0..graph.n) |u| {
-            if (graph.succ[u].len > 0) {
+        for (0..num_nt) |u| {
+            if (graph.impl.succ[u].len > 0) {
                 vertex_map[u] = 1; // u has out edge
             }
-            for (graph.succ[u]) |v| {
+            for (graph.impl.succ[u].items(.to)) |v| {
                 vertex_map[v] = 1; // v has in edge
             }
         }
         // Assign IDs to the relevant nts now
-        var n: Vertex = 0;
+        var id: Vertex = 0;
         for (vertex_map) |*x| {
             if (x.* == 0) {
                 x.* = @This().unrelated_nonterminal;
             } else {
                 std.debug.assert(x.* == 1);
-                x.* = n;
-                n += 1;
+                x.* = id;
+                id += 1;
             }
         }
-        // `n` is now the number of relevant nts; `vertex_map` populated
+        // `id` is now the number of relevant nts; `vertex_map` populated
         var lookup_i: Vertex = 0;
-        var lookup = try allocator.alloc(std.DynamicBitSetUnmanaged, n);
+        var lookup = try allocator.alloc(std.DynamicBitSetUnmanaged, id);
         errdefer {
             for (0..lookup_i) |i| {
                 lookup[i].deinit(allocator);
             }
             allocator.free(lookup);
         }
-        while (lookup_i < n) : (lookup_i += 1) {
-            lookup[lookup_i] = try std.DynamicBitSetUnmanaged.initEmpty(allocator, n);
+        while (lookup_i < id) : (lookup_i += 1) {
+            lookup[lookup_i] = try std.DynamicBitSetUnmanaged.initEmpty(allocator, id);
         }
         // Now we just do `Digraph.reachability` except that we are already
         // dealing with an acyclic graph, so no Tarjan SCC needed.
         {
-            var i: sym.Nonterminals.Id = graph.n;
+            var i: sym.Nonterminals.Id = num_nt;
             while (i > 0) { // Reverse topological order
                 i -= 1;
                 const nt = top_order[i];
@@ -299,7 +290,7 @@ pub const DpRRResolver = struct {
                 const u = vertex_map[nt];
                 if (u == @This().unrelated_nonterminal) continue;
                 lookup[u].set(u);
-                for (graph.succ[nt]) |nt_v| {
+                for (graph.impl.succ[nt].items(.to)) |nt_v| {
                     const v = vertex_map[nt_v];
                     std.debug.assert(v != @This().unrelated_nonterminal);
                     lookup[u].setUnion(lookup[v]);

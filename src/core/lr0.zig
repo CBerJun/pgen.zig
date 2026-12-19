@@ -6,34 +6,32 @@ const digraph = @import("./digraph.zig");
 const cfg = @import("./cfg.zig");
 const sym = @import("./sym.zig");
 
+// TODO: optionally record corresponding LR(0) item on edges, for LR(1)
+pub const FirstGraph = digraph.AbstractDigraph(digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.Id, void));
+
 /// Graph of nonterminals.
 /// Edge u -> v iff there is a production for u starting with v. This
 /// graph can contain self loops and parallel edges, though parallel
 /// edges are redundant (the number don't have to reflect how many such
 /// productions exist)
 pub fn firstGraph(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, allocator: std.mem.Allocator) std.mem.Allocator.Error!FirstGraph {
-    const graph: FirstGraph = try .empty(symbol_spec.nonterminals.count, allocator);
-    errdefer graph.free(allocator);
-
-    for (0..symbol_spec.nonterminals.count) |nt| {
-        var succ: std.ArrayList(sym.Nonterminals.Id) = .empty;
-        errdefer succ.deinit(allocator);
-
-        var it = productions.of(symbol_spec, @intCast(nt));
+    const graph_impl: FirstGraph.Impl = try .empty(symbol_spec.nonterminals.count, allocator);
+    var graph: FirstGraph = .{ .impl = graph_impl };
+    errdefer graph.impl.deinit(allocator);
+    for (0..symbol_spec.nonterminals.count) |nt_usize| {
+        const nt: sym.Nonterminals.Id = @intCast(nt_usize);
+        var it = productions.of(symbol_spec, nt);
         while (it.next()) |rule| {
             if (rule.rhs.len > 0) {
                 switch (rule.rhs[0]) {
-                    .nonterminal => |x| try succ.append(allocator, x),
+                    .nonterminal => |x| try graph.impl.addEdge(allocator, nt, x),
                     .terminal => {},
                 }
             }
         }
-        graph.succ[nt] = try succ.toOwnedSlice(allocator);
     }
     return graph;
 }
-
-pub const FirstGraph = digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.Id);
 
 pub const DefUse = struct {
     /// `uses[i]` is list of production IDs that contain nonterminal `i`.
@@ -137,9 +135,11 @@ pub fn nullableAnalysis(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProduct
 ///         union(dp(q) for q in all successor SCCs of p))
 /// Now FIRST(u) is just dp(the SCC that u is in).
 pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nullable: std.DynamicBitSetUnmanaged, allocator: std.mem.Allocator) std.mem.Allocator.Error!DpBasedSets {
-    const graph: digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.TotalRhsSize) = try .empty(symbol_spec.nonterminals.count, allocator);
-    defer graph.free(allocator);
+    const graph_impl: digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.TotalRhsSize, void) = try .empty(symbol_spec.nonterminals.count, allocator);
+    var graph: digraph.AbstractDigraph(@TypeOf(graph_impl)) = .{ .impl = graph_impl };
+    defer graph.impl.deinit(allocator);
 
+    // TODO: use `BitsetArray`
     const T = try allocator.alloc(std.DynamicBitSetUnmanaged, symbol_spec.nonterminals.count);
     defer allocator.free(T);
     var i: sym.Nonterminals.Id = 0;
@@ -152,11 +152,9 @@ pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nu
         T[i] = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
     }
 
-    for (0..symbol_spec.nonterminals.count) |u| {
-        var succ: std.ArrayList(sym.Nonterminals.Id) = .empty; // Successors of `u` in `graph`
-        errdefer succ.deinit(allocator);
-
-        var it = productions.of(symbol_spec, @intCast(u));
+    for (0..symbol_spec.nonterminals.count) |u_usize| {
+        const u: sym.Nonterminals.Id = @intCast(u_usize);
+        var it = productions.of(symbol_spec, u);
         while (it.next()) |rule| {
             for (rule.rhs) |symbol| {
                 switch (symbol) {
@@ -165,7 +163,7 @@ pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nu
                         break;
                     },
                     .nonterminal => |v| {
-                        try succ.append(allocator, v);
+                        try graph.impl.addEdge(allocator, u, v);
                         if (!nullable.isSet(v)) {
                             break;
                         }
@@ -173,8 +171,6 @@ pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nu
                 }
             }
         }
-
-        graph.succ[u] = try succ.toOwnedSlice(allocator);
     }
 
     const tarjan = try graph.tarjanScc(allocator);
@@ -218,9 +214,11 @@ pub const DpBasedSets = struct {
 /// FOLLOW(u) due to the above reasoning.
 /// The rest uses the same SCC + dp technique as FIRST.
 pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nullable: std.DynamicBitSetUnmanaged, first_set: DpBasedSets, allocator: std.mem.Allocator) std.mem.Allocator.Error!DpBasedSets {
-    const graph: digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.TotalRhsSize) = try .empty(symbol_spec.nonterminals.count, allocator);
-    defer graph.free(allocator);
+    const graph_impl: digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.TotalRhsSize, void) = try .empty(symbol_spec.nonterminals.count, allocator);
+    var graph: digraph.AbstractDigraph(@TypeOf(graph_impl)) = .{ .impl = graph_impl };
+    defer graph.impl.deinit(allocator);
 
+    // TODO: use `BitsetArray`
     const T = try allocator.alloc(std.DynamicBitSetUnmanaged, symbol_spec.nonterminals.count);
     defer allocator.free(T);
     var i: sym.Nonterminals.Id = 0;
@@ -233,21 +231,12 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
         T[i] = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
     }
 
-    // Adjacency list of `graph`
-    const adj = try allocator.alloc(std.ArrayList(sym.Nonterminals.Id), symbol_spec.nonterminals.count);
-    @memset(adj, .empty);
-    defer {
-        for (adj) |*al| {
-            al.deinit(allocator);
-        }
-        allocator.free(adj);
-    }
-
     // End of Input can follow entry nt by the augmented production
     T[symbol_spec.nonterminals.entry].set(symbol_spec.terminals.eoi);
 
-    for (0..symbol_spec.nonterminals.count) |u| {
-        var it = productions.of(symbol_spec, @intCast(u));
+    for (0..symbol_spec.nonterminals.count) |u_usize| {
+        const u: sym.Nonterminals.Id = @intCast(u_usize);
+        var it = productions.of(symbol_spec, u);
         while (it.next()) |rule| {
             if (rule.rhs.len == 0) {
                 // Empty production does not contribute; necessary to
@@ -278,7 +267,7 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
                     .nonterminal => |nt| {
                         running.setUnion(first_set.get(nt));
                         if (no_block) {
-                            try adj[nt].append(allocator, @intCast(u));
+                            try graph.impl.addEdge(allocator, nt, u);
                         }
                     },
                 }
@@ -297,11 +286,6 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
                 }
             }
         }
-    }
-
-    // Update graph with adjacency list
-    for (0..symbol_spec.nonterminals.count) |j| {
-        graph.succ[j] = try adj[j].toOwnedSlice(allocator);
     }
 
     const tarjan = try graph.tarjanScc(allocator);
@@ -932,7 +916,7 @@ pub const DataStructures = struct {
     follow_set: ?DpBasedSets = null,
 
     pub fn deinit(self: *@This()) void {
-        if (self.first_graph) |g| g.free(self.allocator);
+        if (self.first_graph) |g| g.impl.deinit(self.allocator);
         if (self.first_tarjan) |t| t.free(self.allocator);
         if (self.first_reachability) |r| r.free(self.allocator);
         if (self.def_use) |d| d.free(self.allocator);

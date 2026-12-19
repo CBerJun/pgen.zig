@@ -470,8 +470,10 @@ pub const PrecomputedClosure = struct {
         // Construct the first graph in the same way as LR(0), except that we
         // need to record the production associated with each edge, and that
         // edges with unproductive beta are removed.
-        const graph: lr0.FirstGraph = try .empty(n, allocator);
-        defer graph.free(allocator);
+        // TODO: use `EdgeData`
+        const graph_impl: lr0.FirstGraph.Impl = try .empty(n, allocator);
+        var graph: lr0.FirstGraph = .{ .impl = graph_impl };
+        defer graph.impl.deinit(allocator);
         // Edge to the LR(0) item whose symbol sequence after dot is the beta
         const edge_to_beta: [][]lr0.CompactItems.Id = try allocator.alloc([]lr0.CompactItems.Id, n);
         @memset(edge_to_beta, &.{});
@@ -481,21 +483,17 @@ pub const PrecomputedClosure = struct {
             }
             allocator.free(edge_to_beta);
         }
-        // TODO: do not explicitly build `graph_null` once we refactor digraph.zig
-        // to become more flexible (would require edge iteration contract, kind
-        // of annoying). PERHAPS do an abstract graph "interface" thingy?
-        const graph_null: lr0.FirstGraph = try .empty(n, allocator);
-        defer graph_null.free(allocator);
+        // TODO: do not explicitly build `graph_null`
+        const graph_null_impl: lr0.FirstGraph.Impl = try .empty(n, allocator);
+        var graph_null: lr0.FirstGraph = .{ .impl = graph_null_impl };
+        defer graph_null.impl.deinit(allocator);
 
-        for (0..n) |nt| {
-            var succ: std.ArrayList(sym.Nonterminals.Id) = .empty;
-            errdefer succ.deinit(allocator);
-            var succ_null: std.ArrayList(sym.Nonterminals.Id) = .empty;
-            errdefer succ_null.deinit(allocator);
+        for (0..n) |nt_usize| {
+            const nt: sym.Nonterminals.Id = @intCast(nt_usize);
             var edge_items: std.ArrayList(lr0.CompactItems.Id) = .empty;
             errdefer edge_items.deinit(allocator);
 
-            var it = productions.of(symbol_spec, @intCast(nt));
+            var it = productions.of(symbol_spec, nt);
             while (it.next()) |rule| {
                 if (rule.rhs.len == 0)
                     continue;
@@ -508,15 +506,13 @@ pub const PrecomputedClosure = struct {
                 if (beta_nullable or !suffix_first.query(beta).isEmpty(total_terminals)) {
                     // The if protects against unproductive nts; isn't
                     // needed if there's none.
-                    try succ.append(allocator, dest_nt);
+                    try graph.impl.addEdge(allocator, nt, dest_nt);
                     try edge_items.append(allocator, beta);
                     if (beta_nullable) {
-                        try succ_null.append(allocator, dest_nt);
+                        try graph_null.impl.addEdge(allocator, nt, dest_nt);
                     }
                 }
             }
-            graph.succ[nt] = try succ.toOwnedSlice(allocator);
-            graph_null.succ[nt] = try succ_null.toOwnedSlice(allocator);
             edge_to_beta[nt] = try edge_items.toOwnedSlice(allocator);
         }
         // Now precompute reachability assuming non-nullable-beta edges don't exist.
@@ -558,7 +554,7 @@ pub const PrecomputedClosure = struct {
             while (it_x.next()) |x_usize| {
                 std.debug.print("  p-loop x={}\n", .{x_usize});
                 const x: sym.Nonterminals.Id = @intCast(x_usize);
-                for (graph.succ[x], edge_to_beta[x]) |y, beta| {
+                for (graph.impl.succ[x].items(.to), edge_to_beta[x]) |y, beta| {
                     std.debug.print("    p-loop y={}\n", .{y});
                     const all_v = null_reachability.get(y, null_tarjan);
                     var it_v = all_v.iterator(.{});
