@@ -11,6 +11,9 @@ pub fn build(b: *std.Build) void {
     });
     const pgen_cli = pgen.artifact("pgenzig");
     const run_pgen = b.addRunArtifact(pgen_cli);
+    // This grammar can be accepted by SLR, but for demo purpose LR(1) is available.
+    run_pgen.addArg("-a");
+    run_pgen.addArg("lr1");
     run_pgen.addArg("-o");
     const parser_src = run_pgen.addOutputFileArg("parser.zig");
     run_pgen.addArg("-token-extra");
