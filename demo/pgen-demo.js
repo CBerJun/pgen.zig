@@ -10,6 +10,7 @@ WebAssembly.instantiateStreaming(fetch("pgen-bridge.wasm")).then(
 const algorithmMap = {
     slr: 0,
     lr0: 1,
+    lr1: 2,
 };
 const rrResolverMap = {
     graph_scan: 0,

@@ -42,6 +42,7 @@ export fn pgenRun(
             // Keep this table in sync with pgen-demo.js!
             0 => .slr,
             1 => .lr0,
+            2 => .lr1,
             else => unreachable,
         },
         .cst_owns_token = cst_owns_token,
