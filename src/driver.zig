@@ -298,7 +298,6 @@ pub const Driver = struct {
                 defer cr.free(self.allocator);
                 try explain.conflictLr0(
                     self.allocator,
-                    pgen_core.lr0.Item,
                     self.stderr,
                     cfg_managed.symbol_spec,
                     cfg_managed.productions,
@@ -358,8 +357,14 @@ pub const Driver = struct {
                 try self.stderr.writeAll(conflict_error_message);
                 var cr = backend.conflict_handler.getOwnedReport().?;
                 defer cr.deinit(self.allocator);
-                // TODO: explain.conflictLr1
-                _ = sym_diagnostic;
+                try explain.conflictLr1(
+                    self.allocator,
+                    self.stderr,
+                    cfg_managed.symbol_spec,
+                    cfg_managed.productions,
+                    sym_diagnostic,
+                    cr,
+                );
                 break :blk error.GrammarError;
             },
             else => |e| e,

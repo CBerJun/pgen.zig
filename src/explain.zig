@@ -196,9 +196,46 @@ const NonterminalExplainer = struct {
     }
 };
 
+fn lr0Item(
+    symbol_spec: pgen_core.sym.SymbolSpec,
+    productions: pgen_core.cfg.CfgProductions,
+    cfg_dumper: CfgDumper,
+    nt_explain: *NonterminalExplainer,
+    writer: *std.Io.Writer,
+    item: pgen_core.lr0.Item,
+) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
+    if (item.production == pgen_core.lr0.Item.augmented_production) {
+        @branchHint(.unlikely);
+        // Augmented production: S' -> S $
+        std.debug.assert(item.dot <= 1); // Remember we never shift the EOI token
+        try cfg_dumper.writeNt(writer, symbol_spec.nonterminals.entry);
+        try writer.writeAll("' ->");
+        if (item.dot == 0)
+            try writer.writeAll(" .");
+        try writer.writeByte(' ');
+        try cfg_dumper.writeNt(writer, symbol_spec.nonterminals.entry);
+        if (item.dot == 1)
+            try writer.writeAll(" .");
+        try writer.writeByte(' ');
+        try cfg_dumper.writeToken(writer, symbol_spec.terminals.eoi);
+    } else {
+        const rule = productions.get(item.production);
+        try cfg_dumper.writeNt(writer, rule.lhs);
+        try writer.writeAll(" ->");
+        for (rule.rhs, 0..) |symbol, i| {
+            if (i == item.dot)
+                try writer.writeAll(" .");
+            try writer.writeByte(' ');
+            try cfg_dumper.writeSymbol(writer, symbol);
+        }
+        if (rule.rhs.len == item.dot)
+            try writer.writeAll(" .");
+        try nt_explain.addRule(rule);
+    }
+}
+
 pub fn conflictLr0(
     scrap_allocator: std.mem.Allocator,
-    comptime Item: type,
     writer: *std.Io.Writer,
     symbol_spec: pgen_core.sym.SymbolSpec,
     productions: pgen_core.cfg.CfgProductions,
@@ -212,52 +249,32 @@ pub fn conflictLr0(
     try writer.writeAll("Conflict at state with core set:\n");
     for (report.core_set) |core_item| {
         try writer.writeAll("  ");
-        switch (Item) {
-            pgen_core.lr0.Item => blk: {
-                if (core_item.production == Item.augmented_production) {
-                    @branchHint(.unlikely);
-                    // Augmented production: S' -> S $
-                    std.debug.assert(core_item.dot <= 1); // Remember we never shift the EOI token
-                    try cfg_dumper.writeNt(writer, symbol_spec.nonterminals.entry);
-                    try writer.writeAll("' ->");
-                    if (core_item.dot == 0)
-                        try writer.writeAll(" .");
-                    try writer.writeByte(' ');
-                    try cfg_dumper.writeNt(writer, symbol_spec.nonterminals.entry);
-                    if (core_item.dot == 1)
-                        try writer.writeAll(" .");
-                    try writer.writeByte(' ');
-                    try cfg_dumper.writeToken(writer, symbol_spec.terminals.eoi);
-                    break :blk;
-                }
-                const rule = productions.get(core_item.production);
-                try cfg_dumper.writeNt(writer, rule.lhs);
-                try writer.writeAll(" ->");
-                for (rule.rhs, 0..) |symbol, i| {
-                    if (i == core_item.dot)
-                        try writer.writeAll(" .");
-                    try writer.writeByte(' ');
-                    try cfg_dumper.writeSymbol(writer, symbol);
-                }
-                if (rule.rhs.len == core_item.dot)
-                    try writer.writeAll(" .");
-                try nt_explain.addRule(rule);
-            },
-            // Currently only LR(0) item exists.
-            else => unreachable,
-        }
+        try lr0Item(symbol_spec, productions, cfg_dumper, &nt_explain, writer, core_item);
         try writer.writeByte('\n');
     }
-    if (report.lookahead) |lookahead| {
-        try writer.writeAll("and lookahead: ");
-        try cfg_dumper.writeToken(writer, lookahead);
+    try conflictCommonTail(writer, productions, report.action1, report.action2, report.lookahead, &nt_explain, cfg_dumper);
+}
+
+fn conflictCommonTail(
+    writer: *std.Io.Writer,
+    productions: pgen_core.cfg.CfgProductions,
+    action1: pgen_core.backend.ReportedAction,
+    action2: pgen_core.backend.ReportedAction,
+    /// Can be null for LR(0) reduce-reduce conflicts
+    lookahead: ?pgen_core.sym.Terminals.Id,
+    nt_explain: *NonterminalExplainer,
+    cfg_dumper: CfgDumper,
+) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
+    if (lookahead) |tid| {
+        try writer.writeAll("On lookahead: ");
+        try cfg_dumper.writeToken(writer, tid);
         try writer.writeByte('\n');
     }
     try writer.writeAll("Action 1: ");
-    try nt_explain.writeAndAddAction(writer, report.action1);
+    try nt_explain.writeAndAddAction(writer, action1);
     try writer.writeByte('\n');
     try writer.writeAll("Action 2: ");
-    try nt_explain.writeAndAddAction(writer, report.action2);
+    try nt_explain.writeAndAddAction(writer, action2);
     try writer.writeByte('\n');
     try nt_explain.writeAuxNtExplanation(writer);
     // Give hints on resolving the conflict manually if appropriate.
@@ -266,7 +283,7 @@ pub fn conflictLr0(
     try writer.writeAll("You may want to rewrite the grammar, or, *only if appropriate*, explicitly resolve the conflict:\n");
     var rename_of_aux_required = false;
     var shift_reduce: ?u1 = null;
-    for ([_]pgen_core.backend.ReportedAction{ report.action1, report.action2 }, 0..) |action, i| {
+    for ([_]pgen_core.backend.ReportedAction{ action1, action2 }, 0..) |action, i| {
         switch (action) {
             .reduce => {
                 const lhs = productions.lhs[action.reduce];
@@ -287,9 +304,9 @@ pub fn conflictLr0(
         try writer.writeAll("  Then, do the following, replacing the placeholder nonterminal(s) with the name(s) you set.\n");
     }
     if (shift_reduce) |shift_index| {
-        const reduce = if (shift_index == 0) report.action2 else report.action1;
+        const reduce = if (shift_index == 0) action2 else action1;
         const nt = productions.lhs[reduce.reduce];
-        const tid = report.lookahead.?;
+        const tid = lookahead.?;
         try writer.writeAll("  Create a `precedence` section if you haven't already.\n");
         try writer.writeAll("  If we should shift: ");
         try writer.writeAll("Add `");
@@ -304,8 +321,8 @@ pub fn conflictLr0(
         try cfg_dumper.writeToken(writer, tid);
         try writer.writeAll("`.\n");
     } else { // Reduce-reduce
-        const nt1 = productions.lhs[report.action1.reduce];
-        const nt2 = productions.lhs[report.action2.reduce];
+        const nt1 = productions.lhs[action1.reduce];
+        const nt2 = productions.lhs[action2.reduce];
         try writer.writeAll("  Create a `priority` section if you haven't already.\n");
         try writer.writeAll("  If we should use action 1: ");
         try writer.writeAll("Add `");
@@ -320,6 +337,37 @@ pub fn conflictLr0(
         try cfg_dumper.writeNt(writer, nt2);
         try writer.writeAll("`.\n");
     }
+}
+
+pub fn conflictLr1(
+    scrap_allocator: std.mem.Allocator,
+    writer: *std.Io.Writer,
+    symbol_spec: pgen_core.sym.SymbolSpec,
+    productions: pgen_core.cfg.CfgProductions,
+    sym_diagnostic: ?pgen_core.sym.DiagnosticInfo,
+    report: pgen_core.backend.Lr1ConflictReport,
+) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
+    var cfg_dumper = try CfgDumper.init(scrap_allocator, symbol_spec, productions, sym_diagnostic);
+    defer cfg_dumper.deinit();
+    var nt_explain = try NonterminalExplainer.init(scrap_allocator, &cfg_dumper);
+    defer nt_explain.deinit();
+    try writer.writeAll("Conflict at state with core set:\n");
+    for (report.lr0_core, 0..) |lr0_core_item, core_index| {
+        const la = report.lookahead_sets.at(core_index);
+        try writer.writeAll("  [");
+        try lr0Item(symbol_spec, productions, cfg_dumper, &nt_explain, writer, lr0_core_item);
+        try writer.writeAll(", ");
+        var it = la.iterator(symbol_spec.terminals.count, .{});
+        it.start();
+        var first = true;
+        while (it.next()) |lookahead| {
+            if (!first) try writer.writeByte('/');
+            first = false;
+            try cfg_dumper.writeToken(writer, @intCast(lookahead));
+        }
+        try writer.writeAll("]\n");
+    }
+    try conflictCommonTail(writer, productions, report.action1, report.action2, report.lookahead, &nt_explain, cfg_dumper);
 }
 
 pub fn cfg(

@@ -14,6 +14,7 @@ const lr1 = @import("./lr1.zig");
 pub const PackingTag = common.PackingTag;
 pub const ReportedAction = common.ReportedAction;
 pub const Lr0ConflictReport = conflict_handler.Lr0ConflictReport;
+pub const Lr1ConflictReport = conflict_handler.Lr1ConflictReport;
 pub const ZigEmitter = emit.ZigEmitter;
 pub const ParserSkeleton = skeleton.ParserSkeleton;
 
