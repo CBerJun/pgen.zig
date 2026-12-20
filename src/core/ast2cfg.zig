@@ -48,14 +48,14 @@ pub const CfgManaged = struct {
     allocator: std.mem.Allocator,
 
     /// `sym_diagnostic` and `conflict_resolver` are modified *in place* if given.
-    pub fn fromAst(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, prune_unreachable: bool, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+    pub fn fromAst(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, prune_unreachable: bool, aggregator: *diagnostic.Aggregator, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
         var arena = try allocator.create(std.heap.ArenaAllocator);
         arena.* = .init(allocator);
         errdefer {
             arena.deinit();
             allocator.destroy(arena);
         }
-        const new_symbol_spec, const cfg_productions = try astToCfg(symbol_spec, productions, sym_diagnostic, conflict_resolver, pool, prune_unreachable, arena.allocator(), scrap_allocator);
+        const new_symbol_spec, const cfg_productions = try astToCfg(symbol_spec, productions, sym_diagnostic, conflict_resolver, pool, prune_unreachable, aggregator, arena.allocator(), scrap_allocator);
         return .{
             .symbol_spec = new_symbol_spec,
             .productions = cfg_productions,
@@ -79,6 +79,9 @@ const AstToCfg = struct {
     conflict_resolver: ?*cr.Resolver,
     pool: *ast.ExprPool,
     prune_unreachable: bool,
+    /// Used to report unproductive or unreachable (only if `prune_unreachable`)
+    /// nonterminals.
+    aggregator: *diagnostic.Aggregator,
 
     allocator: std.mem.Allocator,
     scrap_allocator: std.mem.Allocator,
@@ -100,7 +103,12 @@ const AstToCfg = struct {
         target: sym.Nonterminals.Id,
     };
 
-    pub fn init(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, prune_unreachable: bool, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) @This() {
+    /// Regarding productions:
+    /// A production is removed either because its RHS uses unproductive nts or
+    /// because its LHS nt is unreachable. In both cases, reporting the nts is
+    /// enough; so we don't include the productions in report. The nts refer to
+    /// IDs BEFORE PRUNING THEM.
+    pub fn init(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, prune_unreachable: bool, aggregator: *diagnostic.Aggregator, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) @This() {
         return .{
             .symbol_spec = symbol_spec,
             .productions = productions,
@@ -108,6 +116,7 @@ const AstToCfg = struct {
             .conflict_resolver = conflict_resolver,
             .pool = pool,
             .prune_unreachable = prune_unreachable,
+            .aggregator = aggregator,
             .allocator = allocator,
             .scrap_allocator = scrap_allocator,
             .epoch = pool.obtainEpoch(),
@@ -478,6 +487,29 @@ const AstToCfg = struct {
         }
 
         // We've now marked all productive nts and rules.
+        const n_user_nts = self.symbol_spec.nonterminals.count; // remember `symbol_spec` is the old spec
+        report_unproductive: {
+            // TODO: switch to our `Bitset`
+            const unproductive_cnt = n_nts - nt_productive.count();
+            if (unproductive_cnt == 0)
+                break :report_unproductive;
+            var it = nt_productive.iterator(.{ .kind = .unset });
+            var writer: std.Io.Writer.Allocating = .init(self.scrap_allocator);
+            defer writer.deinit();
+            var first = true;
+            while (it.next()) |bad_nt| {
+                // No aux nt: it's ok since all aux nts are good unless their
+                // operand is bad, so there's no need to report aux nts.
+                if (bad_nt >= n_user_nts)
+                    break;
+                if (!first)
+                    writer.writer.writeAll(", ") catch return std.mem.Allocator.Error.OutOfMemory;
+                first = false;
+                self.writeNtDisplayName(&writer.writer, @intCast(bad_nt)) catch return std.mem.Allocator.Error.OutOfMemory;
+            }
+            self.aggregator.add(.warning, "the following nonterminals are unproductive: {s}", .{writer.written()});
+        }
+
         // Before we go for getting rid of unproductive things, we can actually
         // insert another optimization here, then relabel nts just once (saves
         // another traversal). Just make sure we ignore unproductive rules.
@@ -495,6 +527,7 @@ const AstToCfg = struct {
         if (self.prune_unreachable) {
             reachable = try std.DynamicBitSetUnmanaged.initEmpty(self.scrap_allocator, n_nts);
             // For each nt, all productions that have it as lhs:
+            // TODO: `defs` seem unnecessary??
             var defs = try self.scrap_allocator.alloc(std.ArrayList(cfg.CfgProductions.Id), n_nts);
             @memset(defs, .empty);
             defer {
@@ -543,10 +576,30 @@ const AstToCfg = struct {
             {
                 var it = nt_productive.iterator(.{});
                 while (it.next()) |nt| {
-                    // Also remove unreachable productions
+                    // Also remove unreachable productions (with LHS an unreachable nt)
                     for (defs[nt].items) |rule_id|
                         rule_productive.unset(rule_id);
                 }
+            }
+            report_unreachable: { // similar to `report_unproductive`
+                // TODO: switch to our `Bitset`
+                // TODO: repeated code?
+                const unreachable_cnt = nt_productive.count();
+                if (unreachable_cnt == 0)
+                    break :report_unreachable;
+                var it = nt_productive.iterator(.{});
+                var writer: std.Io.Writer.Allocating = .init(self.scrap_allocator);
+                defer writer.deinit();
+                var first = true;
+                while (it.next()) |bad_nt| {
+                    if (bad_nt >= n_user_nts)
+                        break;
+                    if (!first)
+                        writer.writer.writeAll(", ") catch return std.mem.Allocator.Error.OutOfMemory;
+                    first = false;
+                    self.writeNtDisplayName(&writer.writer, @intCast(bad_nt)) catch return std.mem.Allocator.Error.OutOfMemory;
+                }
+                self.aggregator.add(.warning, "the following nonterminals are unreachable: {s}", .{writer.written()});
             }
             // `rule_productive` HAS ITS MEANING CHANGED, now it selects all
             // rules that are both productive and reachable. We still keep the
@@ -664,6 +717,22 @@ const AstToCfg = struct {
             }
         }
     }
+
+    fn writeNtDisplayName(self: @This(), writer: *std.Io.Writer, old_nt: sym.Nonterminals.Id) std.Io.Writer.Error!void {
+        std.debug.assert(old_nt < self.symbol_spec.nonterminals.count);
+        if (old_nt < self.symbol_spec.nonterminals.node_forming_count) {
+            try writer.writeAll(self.symbol_spec.nonterminals.names[old_nt]);
+            return;
+        }
+        const i = old_nt - self.symbol_spec.nonterminals.node_forming_count;
+        if (self.sym_diagnostic) |sd| {
+            if (i < sd.nodeless_nt_names.len) {
+                try writer.writeAll(sd.nodeless_nt_names[i]);
+                return;
+            }
+        }
+        try writer.writeByte('?'); // shouldn't appear since we always build `sym_diagnostic`
+    }
 };
 
 /// Represent production list being built.
@@ -697,8 +766,8 @@ const ProductionsManager = struct {
 
 /// This mutates states in the `pool`'s entries, so it is not safe for
 /// concurrent use. Mutates `sym_diagnostic`/`conflict_resolver` in place.
-pub fn astToCfg(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, prune_unreachable: bool, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) std.mem.Allocator.Error!struct { sym.SymbolSpec, cfg.CfgProductions } {
-    var ast2cfg: AstToCfg = .init(symbol_spec, productions, sym_diagnostic, conflict_resolver, pool, prune_unreachable, allocator, scrap_allocator);
+pub fn astToCfg(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, prune_unreachable: bool, aggregator: *diagnostic.Aggregator, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) std.mem.Allocator.Error!struct { sym.SymbolSpec, cfg.CfgProductions } {
+    var ast2cfg: AstToCfg = .init(symbol_spec, productions, sym_diagnostic, conflict_resolver, pool, prune_unreachable, aggregator, allocator, scrap_allocator);
     defer ast2cfg.deinit();
     try ast2cfg.pass1();
     try ast2cfg.pass2();

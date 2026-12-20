@@ -123,15 +123,15 @@ pub const Driver = struct {
         errdefer self.stderr.flush() catch {};
         // Prepare diagnostic aggregator
         var aggregator: pgen_core.diagnostic.Aggregator = .withLogging(self.allocator);
-        defer aggregator.deinit();
+        defer {
+            aggregator.printDiagnostics(self.stderr) catch {};
+            aggregator.deinit();
+        }
         var cfg_managed, var symbol_spec, var sym_diagnostic, const conflict_resolver = blk: {
             var cst = try self.goCst(&aggregator);
             defer cst.deinit(self.allocator);
             var ast = cst2ast.EbnfManaged.fromCst(cst, self.allocator, self.allocator, &aggregator, self.config.rr_resolver_tag) catch |err| return switch (err) {
-                error.Cst2AstSemanticError => blk2: {
-                    try aggregator.printDiagnostics(self.stderr);
-                    break :blk2 error.GrammarError;
-                },
+                error.Cst2AstSemanticError => error.GrammarError,
                 else => |e| e,
             };
             defer ast.deinit();
@@ -145,12 +145,13 @@ pub const Driver = struct {
                 if (conflict_resolver) |_| &conflict_resolver_var else null,
                 &ast.pool,
                 self.config.prune_unreachable,
+                &aggregator,
                 self.allocator,
                 self.allocator,
             );
-            // We must retain symbol_spec because CFG's is derived from the AST's.
             break :blk .{
                 cfg_managed,
+                // We must retain `symbol_spec` because CFG's is derived from the AST's.
                 ast.ownedSymbolSpec(),
                 sym_diagnostic,
                 if (conflict_resolver) |_| conflict_resolver_var else null,
