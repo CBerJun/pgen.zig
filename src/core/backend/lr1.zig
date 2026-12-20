@@ -59,30 +59,31 @@ pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler
         }
 
         pub fn beginState(self: *@This(), id: lr1_core.InternedStates.Id) Error!void {
-            std.debug.print("beginState {}\n", .{id});
+            // std.debug.print("beginState {}\n", .{id});
+            _ = id;
             try self.action_handler.newState(self.allocator);
             try self.goto_handler.newState(self.allocator);
             self.conflict_handler.beginState();
         }
         pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: lr1_core.InternedStates.Id) Error!void {
-            std.debug.print("goto {} {}\n", .{ nt, state });
+            // std.debug.print("goto {} {}\n", .{ nt, state });
             try self.goto_handler.goto(self.allocator, nt, state);
         }
         pub fn acceptOnEoi(self: *@This()) Error!void {
-            std.debug.print("acceptOnEoi\n", .{});
+            // std.debug.print("acceptOnEoi\n", .{});
             try self.action_handler.acceptOnEoi(self.allocator);
         }
         pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: lr1_core.InternedStates.Id) Error!void {
-            std.debug.print("shift la={} state={}\n", .{ terminal, state });
-            errdefer std.debug.print("maybe S/R conflict\n", .{});
+            // std.debug.print("shift la={} state={}\n", .{ terminal, state });
+            // errdefer std.debug.print("maybe S/R conflict\n", .{});
             try self.action_handler.shift(self.allocator, terminal, state);
         }
         pub fn reduce(self: *@This(), lookahead: Bitset, production: cfg.CfgProductions.Id) Error!void {
-            errdefer std.debug.print("maybe R/R conflict\n", .{});
+            // errdefer std.debug.print("maybe R/R conflict\n", .{});
             const T = self.symbol_spec.?.terminals.count;
-            std.debug.print("reduce la=", .{});
-            lookahead.debugDump(T);
-            std.debug.print(" production={}\n", .{production});
+            // std.debug.print("reduce la=", .{});
+            // lookahead.debugDump(T);
+            // std.debug.print(" production={}\n", .{production});
             try self.action_handler.reduceMultiple(self.allocator, lookahead.toStd(T), production);
         }
         pub fn endTableGen(self: *@This()) Error!void {

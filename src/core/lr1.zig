@@ -315,7 +315,7 @@ pub const InternedStates = struct {
         const id: Id = @intCast(self.count());
         gop.key_ptr.* = id;
         try self.lookahead_offset.append(self.allocator, self.lookahead_arena.len);
-        std.debug.print("res/add: addl={} used={} cap={}\n", .{ num_items, self.lookahead_arena.all_masks.items.len, self.lookahead_arena.all_masks.capacity });
+        // std.debug.print("res/add: addl={} used={} cap={}\n", .{ num_items, self.lookahead_arena.all_masks.items.len, self.lookahead_arena.all_masks.capacity });
         for (lookahead_sets[0..num_items]) |la| {
             // We are resizing `lookahead_arena`: a problem if `la` references it.
             try self.lookahead_arena.append(self.allocator, la);
@@ -440,9 +440,9 @@ pub const PrecomputedClosure = struct {
         scratch_la: Bitset,
     ) void {
         const total_terminals = suffix_first.table.bit_length;
-        std.debug.print("query closure lr0_item={} la=", .{source_lr0});
-        source_la.debugDump(total_terminals);
-        std.debug.print("\n", .{});
+        // std.debug.print("query closure lr0_item={} la=", .{source_lr0});
+        // source_la.debugDump(total_terminals);
+        // std.debug.print("\n", .{});
         // An empty lookahead set means this item does not exist (impossible
         // in fully productive grammar).
         if (source_la.isEmpty(total_terminals)) return;
@@ -482,15 +482,15 @@ pub const PrecomputedClosure = struct {
                 S_active.set(prediction.v);
                 dest.clear(total_terminals);
             }
-            std.debug.print("S[{}] union= ", .{prediction.v});
-            prediction.edge_generate.debugDump(total_terminals);
-            std.debug.print("\n", .{});
+            // std.debug.print("S[{}] union= ", .{prediction.v});
+            // prediction.edge_generate.debugDump(total_terminals);
+            // std.debug.print("\n", .{});
             dest.setUnion(prediction.edge_generate, total_terminals);
             if (prediction.null_propagate) {
                 dest.setUnion(initial_la, total_terminals);
-                std.debug.print("S[{}] union= ", .{prediction.v});
-                initial_la.debugDump(total_terminals);
-                std.debug.print("\n", .{});
+                // std.debug.print("S[{}] union= ", .{prediction.v});
+                // initial_la.debugDump(total_terminals);
+                // std.debug.print("\n", .{});
             }
         }
     }
@@ -573,20 +573,20 @@ pub const PrecomputedClosure = struct {
             }
         }
         while (u < n) : (u += 1) {
-            std.debug.print("p-loop u={}\n", .{u});
+            // std.debug.print("p-loop u={}\n", .{u});
             scratch_active.unsetAll();
             const all_x = first_reachability.get(u, first_tarjan);
             var it_x = all_x.iterator(.{});
             while (it_x.next()) |x_usize| {
-                std.debug.print("  p-loop x={}\n", .{x_usize});
+                // std.debug.print("  p-loop x={}\n", .{x_usize});
                 const x: sym.Nonterminals.Id = @intCast(x_usize);
                 const mal = first_graph.impl.succ[x];
                 for (mal.items(.to), mal.items(.data)) |y, beta| {
-                    std.debug.print("    p-loop y={}\n", .{y});
+                    // std.debug.print("    p-loop y={}\n", .{y});
                     const all_v = null_reachability.get(y, null_tarjan);
                     var it_v = all_v.iterator(.{});
                     while (it_v.next()) |v_usize| {
-                        std.debug.print("      p-loop v={}\n", .{v_usize});
+                        // std.debug.print("      p-loop v={}\n", .{v_usize});
                         const v: sym.Nonterminals.Id = @intCast(v_usize);
                         const scratch_v = scratch_bitsets.at(v);
                         // Basically K(u, v) union= FIRST(beta)
@@ -602,7 +602,7 @@ pub const PrecomputedClosure = struct {
             // Allocate everything first.
             const row = &predictions[u];
             const num_entries: sym.Nonterminals.Id = @intCast(scratch_active.count()); // capped by # nt
-            std.debug.print("prediction u={} num_entries={}\n", .{ u, num_entries });
+            // std.debug.print("prediction u={} num_entries={}\n", .{ u, num_entries });
             row.* = try allocator.alloc(Prediction, num_entries);
             errdefer allocator.free(row.*);
             {
@@ -628,7 +628,7 @@ pub const PrecomputedClosure = struct {
                 entry_id += 1;
             }
         }
-        std.debug.print("built closure {any}\n", .{predictions});
+        // std.debug.print("built closure {any}\n", .{predictions});
         return .{ .n = n, .total_terminals = total_terminals, .predictions = predictions.ptr };
     }
 
@@ -748,23 +748,35 @@ pub fn lr1(
 
     var state: InternedStates.Id = 0; // Current state we are working on
     while (state < states.count()) : (state += 1) {
-        if (builtin.target.os.tag != .freestanding and debug_dump_states) {
-            // TODO: debug dump the state's core set.
-        }
         try backend.beginState(state);
         var lr0_state: lr0.InternedStates.Id = undefined;
         var lookahead_sets: BitsetArray = undefined; // MUST RENEW WHEN NEW STATE IS ADDED
         states.at(state, &lr0_state, &lookahead_sets);
 
+        if (builtin.target.os.tag != .freestanding and debug_dump_states) {
+            std.debug.print("state {} core\n", .{state});
+            for (lr0_automaton.cores.coreOf(lr0_state), 0..) |lr0_item, item_index| {
+                const item = compact_items.materialize(lr0_item); // This is expensive but it's for debugging anyway
+                if (item.production == lr0.Item.augmented_production) {
+                    std.debug.print("  p=augmented", .{});
+                } else {
+                    std.debug.print("  p={}", .{item.production});
+                }
+                std.debug.print(" dot={} la=", .{item.dot});
+                lookahead_sets.at(item_index).debugDump(T);
+                std.debug.print("\n", .{});
+            }
+        }
+
         // Iterate through the core set, a subset of closure, finding any reduces.
         var accept_on_eoi = false;
         const lr0_core = lr0_automaton.cores.coreOf(lr0_state);
-        std.debug.print("core iteration start state={} lr0_state={}\n", .{ state, lr0_state });
+        // std.debug.print("core iteration start state={} lr0_state={}\n", .{ state, lr0_state });
         for (lr0_core, 0..) |lr0_item, item_index| {
             const lookahead_set = lookahead_sets.at(item_index);
-            std.debug.print("core item i={} lr0_item={} la=", .{ item_index, lr0_item });
-            lookahead_set.debugDump(T);
-            std.debug.print("\n", .{});
+            // std.debug.print("core item i={} lr0_item={} la=", .{ item_index, lr0_item });
+            // lookahead_set.debugDump(T);
+            // std.debug.print("\n", .{});
             // This LR(1) item (with combined lookaheads) is given by
             // `lr0_item` + `lookahead_set`.
             if (lr0_item == lr0.CompactItems.augmented_1) {
@@ -825,18 +837,18 @@ pub fn lr1(
 
             const neighbor_lookahead_sets = try allocator.alloc(Bitset, neighbor_lr0_core.len);
             defer allocator.free(neighbor_lookahead_sets);
-            std.debug.print("edge to LR(0) state {}\n", .{edge.state});
+            // std.debug.print("edge to LR(0) state {}\n", .{edge.state});
             var got_valid_core = false; // Got a valid (non-empty lookahead) neighbor core item?
             for (edge.sources, 0..) |source, neighbor_index| {
-                std.debug.print("neighbor i={} src=", .{neighbor_index});
+                // std.debug.print("neighbor i={} src=", .{neighbor_index});
                 const neighbor_la = &neighbor_lookahead_sets[neighbor_index];
                 switch (source) {
                     .core => |index| {
-                        std.debug.print("core(index={})", .{index});
+                        // std.debug.print("core(index={})", .{index});
                         neighbor_la.* = lookahead_sets.at(index); // !! We are referencing the lookahead arena
                     },
                     .closure => |lhs| {
-                        std.debug.print("closure(lhs={})", .{lhs});
+                        // std.debug.print("closure(lhs={})", .{lhs});
                         if (closure_la_active.isSet(lhs)) {
                             neighbor_la.* = closure_lookaheads.at(lhs);
                         } else {
@@ -846,9 +858,9 @@ pub fn lr1(
                         }
                     },
                 }
-                std.debug.print(" item={} la=", .{neighbor_lr0_core[neighbor_index]});
-                neighbor_la.debugDump(T);
-                defer std.debug.print("\n", .{});
+                // std.debug.print(" item={} la=", .{neighbor_lr0_core[neighbor_index]});
+                // neighbor_la.debugDump(T);
+                // std.debug.print("\n", .{});
                 if (!neighbor_la.isEmpty(T)) got_valid_core = true;
             }
             if (!got_valid_core) {
@@ -856,11 +868,12 @@ pub fn lr1(
                 unreachable;
                 // continue;
             }
-            std.debug.print("res: addl={}(words) used={} cap={}\n", .{ neighbor_lr0_core.len, states.lookahead_arena.all_masks.items.len, states.lookahead_arena.all_masks.capacity });
+            // std.debug.print("res: addl={}(words) used={} cap={}\n", .{ neighbor_lr0_core.len, states.lookahead_arena.all_masks.items.len, states.lookahead_arena.all_masks.capacity });
             const intern_result = try states.internNonContiguousLa(edge.state, neighbor_lookahead_sets.ptr);
             const neighbor_state = intern_result.id;
             if (intern_result.new) {
-                std.debug.print("spawned new state {}\n", .{neighbor_state});
+                // We've renewed `lookahead_sets` at the beginning of this loop
+                // std.debug.print("spawned new state {}\n", .{neighbor_state});
             }
             try switch (edge.symbol) {
                 .terminal => |terminal| backend.shift(terminal, neighbor_state),
