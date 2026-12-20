@@ -48,14 +48,14 @@ pub const CfgManaged = struct {
     allocator: std.mem.Allocator,
 
     /// `sym_diagnostic` and `conflict_resolver` are modified *in place* if given.
-    pub fn fromAst(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+    pub fn fromAst(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, prune_unreachable: bool, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
         var arena = try allocator.create(std.heap.ArenaAllocator);
         arena.* = .init(allocator);
         errdefer {
             arena.deinit();
             allocator.destroy(arena);
         }
-        const new_symbol_spec, const cfg_productions = try astToCfg(symbol_spec, productions, sym_diagnostic, conflict_resolver, pool, arena.allocator(), scrap_allocator);
+        const new_symbol_spec, const cfg_productions = try astToCfg(symbol_spec, productions, sym_diagnostic, conflict_resolver, pool, prune_unreachable, arena.allocator(), scrap_allocator);
         return .{
             .symbol_spec = new_symbol_spec,
             .productions = cfg_productions,
@@ -78,6 +78,7 @@ const AstToCfg = struct {
     sym_diagnostic: ?*sym.DiagnosticInfo,
     conflict_resolver: ?*cr.Resolver,
     pool: *ast.ExprPool,
+    prune_unreachable: bool,
 
     allocator: std.mem.Allocator,
     scrap_allocator: std.mem.Allocator,
@@ -99,13 +100,14 @@ const AstToCfg = struct {
         target: sym.Nonterminals.Id,
     };
 
-    pub fn init(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) @This() {
+    pub fn init(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, prune_unreachable: bool, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) @This() {
         return .{
             .symbol_spec = symbol_spec,
             .productions = productions,
             .sym_diagnostic = sym_diagnostic,
             .conflict_resolver = conflict_resolver,
             .pool = pool,
+            .prune_unreachable = prune_unreachable,
             .allocator = allocator,
             .scrap_allocator = scrap_allocator,
             .epoch = pool.obtainEpoch(),
@@ -402,9 +404,8 @@ const AstToCfg = struct {
     // productions. Initially, this is intended as an optimization but it
     // slowly turns out that LR(1) and better algorithms can be complicated
     // if we want to support grammar with unproductive nt, so this step becomes
-    // essential. Unreachable remains optional.
+    // essential. Unreachable remains optional (`self.prune_unreachable`).
     // Only call after the grammar has been built.
-    // TODO: make unreachable pruning optional?
     fn removeUseless(self: *@This()) std.mem.Allocator.Error!void {
         const n_rules = self.pm.productions.items.len;
         const n_nts = self.aux_nt; // aux_nt is total nts once we're done generating CFG
@@ -484,9 +485,15 @@ const AstToCfg = struct {
         // referenced by the entry nt.
         // We must find unreachable after finding unproductive since unproductive
         // optimization may introduce new unreachable nts.
-        var reachable = try std.DynamicBitSetUnmanaged.initEmpty(self.scrap_allocator, n_nts);
-        defer reachable.deinit(self.scrap_allocator);
-        {
+        var reachable: std.DynamicBitSetUnmanaged = undefined;
+        // `reachable` is defined iff `self.prune_unreachable`.
+        defer {
+            if (self.prune_unreachable) {
+                reachable.deinit(self.scrap_allocator);
+            }
+        }
+        if (self.prune_unreachable) {
+            reachable = try std.DynamicBitSetUnmanaged.initEmpty(self.scrap_allocator, n_nts);
             // For each nt, all productions that have it as lhs:
             var defs = try self.scrap_allocator.alloc(std.ArrayList(cfg.CfgProductions.Id), n_nts);
             @memset(defs, .empty);
@@ -542,14 +549,19 @@ const AstToCfg = struct {
                 }
             }
             // `rule_productive` HAS ITS MEANING CHANGED, now it selects all
-            // rules that are both productive and reachable.
+            // rules that are both productive and reachable. We still keep the
+            // property that "if a rule is not in it, then it is useless".
         }
+        // `nt_productive` keeps its meaning when `!prune_unreachable`.
 
         // Now we can modify the grammar.
         // For productions we move useless ones to the end of the list, then
         // truncate them.
+        // We reference the following results from the previous analyses:
+        const rules_to_keep = rule_productive; // all rules we keep
+        const nts_to_keep = if (self.prune_unreachable) reachable else nt_productive; // all nts to keep
         {
-            var it = rule_productive.iterator(.{
+            var it = rules_to_keep.iterator(.{
                 .kind = .unset,
                 // Backward iteration ensures the correctness of ordering
                 // between `swapRemove`s.
@@ -579,8 +591,8 @@ const AstToCfg = struct {
             var psa_owned = true;
             defer if (psa_owned) psa_allocator.free(psa);
             @memset(psa, 0);
-            {
-                var it = reachable.iterator(.{
+            { // Mark useless nts in `psa`.
+                var it = nts_to_keep.iterator(.{
                     .kind = .unset,
                     // Reverse so that non node forming nts come first; we can stop
                     // immediately once reached a node forming nt
@@ -628,7 +640,7 @@ const AstToCfg = struct {
                 for (0..n) |i| {
                     const nt = i + node_forming_cnt;
                     const orig = &sd.nodeless_nt_names[i];
-                    if (!reachable.isSet(nt)) {
+                    if (!nts_to_keep.isSet(nt)) {
                         sd.allocator.free(orig.*);
                         n_user_deleted += 1;
                         orig.* = &.{}; // Prevent double-free on error
@@ -685,8 +697,8 @@ const ProductionsManager = struct {
 
 /// This mutates states in the `pool`'s entries, so it is not safe for
 /// concurrent use. Mutates `sym_diagnostic`/`conflict_resolver` in place.
-pub fn astToCfg(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) std.mem.Allocator.Error!struct { sym.SymbolSpec, cfg.CfgProductions } {
-    var ast2cfg: AstToCfg = .init(symbol_spec, productions, sym_diagnostic, conflict_resolver, pool, allocator, scrap_allocator);
+pub fn astToCfg(symbol_spec: sym.SymbolSpec, productions: ast.EbnfProductions, sym_diagnostic: ?*sym.DiagnosticInfo, conflict_resolver: ?*cr.Resolver, pool: *ast.ExprPool, prune_unreachable: bool, allocator: std.mem.Allocator, scrap_allocator: std.mem.Allocator) std.mem.Allocator.Error!struct { sym.SymbolSpec, cfg.CfgProductions } {
+    var ast2cfg: AstToCfg = .init(symbol_spec, productions, sym_diagnostic, conflict_resolver, pool, prune_unreachable, allocator, scrap_allocator);
     defer ast2cfg.deinit();
     try ast2cfg.pass1();
     try ast2cfg.pass2();

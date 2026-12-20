@@ -37,6 +37,7 @@ pub const Driver = struct {
         node_count_bits: u16,
         indent_spaces: u8,
         list_accepted: bool,
+        prune_unreachable: bool,
     };
 
     pub fn init(allocator: std.mem.Allocator, input: *std.Io.Reader, stderr: *std.Io.Writer, output: *std.Io.Writer, config: Config) @This() {
@@ -143,6 +144,7 @@ pub const Driver = struct {
                 &sym_diagnostic,
                 if (conflict_resolver) |_| &conflict_resolver_var else null,
                 &ast.pool,
+                self.config.prune_unreachable,
                 self.allocator,
                 self.allocator,
             );
