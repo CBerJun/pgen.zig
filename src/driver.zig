@@ -61,10 +61,7 @@ pub const Driver = struct {
         var parser = try psr.Parser.init(self.allocator);
         defer parser.deinit(self.allocator);
         while (tokenizer.nextToken() catch |err| return switch (err) {
-            error.InvalidSyntax => blk: {
-                try aggregator.printDiagnostics(self.stderr);
-                break :blk error.GrammarError;
-            },
+            error.InvalidSyntax => error.GrammarError,
             else => |e| e,
         }) |token| {
             parser.feedSafe(self.allocator, token) catch |err| {
