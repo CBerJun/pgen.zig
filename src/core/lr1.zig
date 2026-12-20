@@ -160,6 +160,13 @@ pub const InternedStates = struct {
     fn hashLr1Item(lr0_core: lr0.InternedStates.Id, lookahead_sets: BitsetArray) u64 {
         return std.hash.Wyhash.hash(lr0_core, std.mem.sliceAsBytes(lookahead_sets.all_masks));
     }
+    fn hashLr1ItemNcLa(lr0_core: lr0.InternedStates.Id, lookahead_sets: []Bitset, T: sym.Terminals.Id) u64 {
+        var hasher: std.hash.Wyhash = .init(lr0_core);
+        for (lookahead_sets) |la| {
+            hasher.update(std.mem.sliceAsBytes(la.getSlice(T)));
+        }
+        return hasher.final();
+    }
 
     /// Identity by the LR(1) core set content
     const IdHashContext = struct {
@@ -194,7 +201,7 @@ pub const InternedStates = struct {
         lookahead_sets: BitsetArray,
     };
 
-    /// Context used when checking a candidate LR(1) item against the hashmap.
+    /// Context used when checking a `CandidateItem` against the hashmap.
     const CandidateContext = struct {
         owner: *const InternedStates,
 
@@ -209,6 +216,40 @@ pub const InternedStates = struct {
             const num_items = self.owner.lr0_states.coreOf(existing_lr0_core).len;
             const existing_offset = self.owner.lookahead_offset.items[existing_id];
             return candidate.lookahead_sets.eql(self.owner.lookahead_arena.slice(existing_offset, existing_offset + num_items));
+        }
+    };
+
+    /// Similar in purpose to `CandidateItem` but `lookahead_sets` is slice of
+    /// non-contiguous bitsets.
+    const CandidateItemNcLa = struct {
+        lr0_core: lr0.InternedStates.Id,
+        lookahead_sets: [*]Bitset,
+    };
+
+    /// Context used when checking a `CandidateItemNcLa` against the hashmap.
+    const CandidateContextNcLa = struct {
+        owner: *const InternedStates,
+
+        pub fn hash(self: @This(), candidate: CandidateItemNcLa) u64 {
+            const num_items = self.owner.lr0_states.coreOf(candidate.lr0_core).len;
+            const T: sym.Terminals.Id = @intCast(self.owner.lookahead_arena.bit_length);
+            return hashLr1ItemNcLa(candidate.lr0_core, candidate.lookahead_sets[0..num_items], T);
+        }
+
+        pub fn eql(self: @This(), candidate: CandidateItemNcLa, existing_id: Id) bool {
+            const existing_lr0_core = self.owner.lr0_core.items[existing_id];
+            if (candidate.lr0_core != existing_lr0_core)
+                return false;
+            const num_items = self.owner.lr0_states.coreOf(existing_lr0_core).len;
+            const existing_offset = self.owner.lookahead_offset.items[existing_id];
+            const T: sym.Terminals.Id = @intCast(self.owner.lookahead_arena.bit_length);
+            for (0..num_items) |i| {
+                const candidate_la = candidate.lookahead_sets[i];
+                const existing_la = self.owner.lookahead_arena.at(existing_offset + i);
+                if (!candidate_la.eql(existing_la, T))
+                    return false;
+            }
+            return true;
         }
     };
 
@@ -238,19 +279,48 @@ pub const InternedStates = struct {
         new: bool,
     };
 
+    fn hashContext(self: *const @This()) IdHashContext {
+        return .{ .owner = self };
+    }
+
     /// Get LR(1) state ID from a LR(1) core set. Create a new state if not found.
     /// Input memory is borrowed.
     pub fn intern(self: *@This(), lr0_core: lr0.InternedStates.Id, lookahead_sets: BitsetArray) std.mem.Allocator.Error!InternResult {
         const candidate: CandidateItem = .{ .lr0_core = lr0_core, .lookahead_sets = lookahead_sets };
-        const gop = try self.core_to_id.getOrPutContextAdapted(self.allocator, candidate, CandidateContext{ .owner = self }, IdHashContext{ .owner = self });
+        const gop = try self.core_to_id.getOrPutContextAdapted(self.allocator, candidate, CandidateContext{ .owner = self }, self.hashContext());
         if (gop.found_existing) {
             return .{ .id = gop.key_ptr.*, .new = false };
         }
         // New state: allocate space for it
-        const id: Id = @intCast(self.lr0_core.items.len);
+        const id: Id = @intCast(self.count());
         gop.key_ptr.* = id;
         try self.lookahead_offset.append(self.allocator, self.lookahead_arena.len);
         try self.lookahead_arena.appendSlice(self.allocator, lookahead_sets);
+        try self.lr0_core.append(self.allocator, lr0_core);
+        return .{ .id = id, .new = true };
+    }
+
+    /// Same as `intern` but `lookahead_sets` is a slice of non-contiguous bitsets.
+    /// WE MAY RESIZE `lookahead_arena` WHILE ADDING THIS STATE AS A NEW STATE.
+    /// IF `lookahead_sets` HAS REFERENCES TO THAT, YOU HAVE TO PRE-ALLOCATE SO
+    /// WE DON'T READ FREED MEMORY.
+    pub fn internNonContiguousLa(self: *@This(), lr0_core: lr0.InternedStates.Id, lookahead_sets: [*]Bitset) std.mem.Allocator.Error!InternResult {
+        const num_items = self.lr0_states.coreOf(lr0_core).len;
+        const candidate: CandidateItemNcLa = .{ .lr0_core = lr0_core, .lookahead_sets = lookahead_sets };
+        const gop = try self.core_to_id.getOrPutContextAdapted(self.allocator, candidate, CandidateContextNcLa{ .owner = self }, self.hashContext());
+        if (gop.found_existing) {
+            return .{ .id = gop.key_ptr.*, .new = false };
+        }
+        // New state: allocate space for it
+        const id: Id = @intCast(self.count());
+        gop.key_ptr.* = id;
+        try self.lookahead_offset.append(self.allocator, self.lookahead_arena.len);
+        std.debug.print("res/add: addl={} used={} cap={}\n", .{ num_items, self.lookahead_arena.all_masks.items.len, self.lookahead_arena.all_masks.capacity });
+        for (lookahead_sets[0..num_items]) |la| {
+            // We are resizing `lookahead_arena`: a problem if `la` references it.
+            try self.lookahead_arena.append(self.allocator, la);
+            // self.lookahead_arena.all_masks.appendSliceAssumeCapacity(la.getSlice(self.lookahead_arena.bit_length));
+        }
         try self.lr0_core.append(self.allocator, lr0_core);
         return .{ .id = id, .new = true };
     }
@@ -744,47 +814,52 @@ pub fn lr1(
         // edges first, then the nonterminal edges, so that all goto comes after
         // shifts.
         for (lr0_automaton.succ.items[lr0_state]) |edge| {
-            // TODO: refactor `InternedStates.intern` so that we don't need to
-            // copy a bunch of bitsets into a contiguous block.
             const neighbor_lr0_core = lr0_automaton.cores.coreOf(edge.state);
-            const neighbor_lookahead_sets = try BitsetArray.init(allocator, neighbor_lr0_core.len, T);
-            defer neighbor_lookahead_sets.deinit(allocator);
+
+            // Reserve capacity speculatively, then renew `lookahead_sets`;
+            // This is because `neighbor_lookahead_sets` potentially references
+            // `states.lookahead_arena`.
+            try states.lookahead_arena.reserveSpeculatively(allocator, neighbor_lr0_core.len);
+            // Renew it AFTER the capacity change; `lr0_state` won't change:
+            states.at(state, &lr0_state, &lookahead_sets);
+
+            const neighbor_lookahead_sets = try allocator.alloc(Bitset, neighbor_lr0_core.len);
+            defer allocator.free(neighbor_lookahead_sets);
             std.debug.print("edge to LR(0) state {}\n", .{edge.state});
+            var got_valid_core = false; // Got a valid (non-empty lookahead) neighbor core item?
             for (edge.sources, 0..) |source, neighbor_index| {
                 std.debug.print("neighbor i={} src=", .{neighbor_index});
-                const neighbor_la = neighbor_lookahead_sets.at(neighbor_index);
-                defer {
-                    std.debug.print(" item={} la=", .{neighbor_lr0_core[neighbor_index]});
-                    neighbor_la.debugDump(T);
-                    defer std.debug.print("\n", .{});
-                }
+                const neighbor_la = &neighbor_lookahead_sets[neighbor_index];
                 switch (source) {
                     .core => |index| {
                         std.debug.print("core(index={})", .{index});
-                        neighbor_la.assign(lookahead_sets.at(index), T);
+                        neighbor_la.* = lookahead_sets.at(index); // !! We are referencing the lookahead arena
                     },
                     .closure => |lhs| {
                         std.debug.print("closure(lhs={})", .{lhs});
                         if (closure_la_active.isSet(lhs)) {
-                            neighbor_la.assign(closure_lookaheads.at(lhs), T);
+                            neighbor_la.* = closure_lookaheads.at(lhs);
                         } else {
                             // Shouldn't happen unless there's unproductive nts.
                             unreachable;
-                            // neighbor_la.clear(T);
+                            // neighbor_la = <borrowed empty bitset>;
                         }
                     },
                 }
+                std.debug.print(" item={} la=", .{neighbor_lr0_core[neighbor_index]});
+                neighbor_la.debugDump(T);
+                defer std.debug.print("\n", .{});
+                if (!neighbor_la.isEmpty(T)) got_valid_core = true;
             }
-            if (neighbor_lookahead_sets.allEmpty()) {
+            if (!got_valid_core) {
                 // Can only happen if there's unproductive nts.
                 unreachable;
                 // continue;
             }
-            const intern_result = try states.intern(edge.state, neighbor_lookahead_sets);
+            std.debug.print("res: addl={}(words) used={} cap={}\n", .{ neighbor_lr0_core.len, states.lookahead_arena.all_masks.items.len, states.lookahead_arena.all_masks.capacity });
+            const intern_result = try states.internNonContiguousLa(edge.state, neighbor_lookahead_sets.ptr);
             const neighbor_state = intern_result.id;
             if (intern_result.new) {
-                // Renew `lookahead_sets`; `lr0_state` won't change.
-                states.at(state, &lr0_state, &lookahead_sets);
                 std.debug.print("spawned new state {}\n", .{neighbor_state});
             }
             try switch (edge.symbol) {

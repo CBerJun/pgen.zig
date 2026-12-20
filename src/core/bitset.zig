@@ -50,7 +50,7 @@ pub const Bitset = struct {
         @memcpy(self.masks[0..k], other.masks[0..k]);
     }
 
-    fn getSlice(self: @This(), length: usize) []MaskInt {
+    pub fn getSlice(self: @This(), length: usize) []MaskInt {
         return self.masks[0..masksNeeded(length)];
     }
 
@@ -128,6 +128,10 @@ pub const Bitset = struct {
     pub fn setUnion(self: @This(), other: @This(), length: usize) void {
         var x = self.toStd(length);
         x.setUnion(other.toStd(length));
+    }
+
+    pub fn eql(self: @This(), other: @This(), length: usize) bool {
+        return std.mem.eql(usize, self.getSlice(length), other.getSlice(length));
     }
 
     pub fn debugDump(self: @This(), length: usize) void {
@@ -258,5 +262,12 @@ pub const BitsetArrayList = struct {
         const k = Bitset.masksNeeded(self.bit_length);
         const sub_masks = self.all_masks.items[lo * k .. hi * k];
         return .{ .bit_length = self.bit_length, .all_masks = sub_masks, .len = hi - lo };
+    }
+
+    /// Invoke the standard resizing mechanism if needed, so that the new space
+    /// can fit an *additional* `n` bitsets. Amortized O(1).
+    pub fn reserveSpeculatively(self: *@This(), allocator: std.mem.Allocator, n: usize) std.mem.Allocator.Error!void {
+        const masks_needed = Bitset.masksNeeded(self.bit_length) * n;
+        try self.all_masks.ensureTotalCapacity(allocator, self.all_masks.items.len + masks_needed);
     }
 };
