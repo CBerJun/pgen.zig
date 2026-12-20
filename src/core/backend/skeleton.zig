@@ -664,7 +664,16 @@ pub const ParserSkeleton = struct {
                     // *: Only for CLR(1). In pure LR(0) reduce comes as whole
                     //    row and we shouldn't pause at a all-reduce state.
                     \\_ = allocator;
-                    \\listNonRejectTerminals(state, context, callback);
+                    \\const Ctx = struct {
+                    \\    user_ctx: @TypeOf(context),
+                    \\    user_cb: *const fn (@TypeOf(context), Token.Tag) bool,
+                    \\
+                    \\    pub fn callback_(ctx: @This(), terminal: Token.TagSize) bool {
+                    \\        const tag: Token.Tag = @enumFromInt(terminal);
+                    \\        return ctx.user_cb(ctx.user_ctx, tag);
+                    \\    }
+                    \\};
+                    \\listNonRejectTerminals(state, Ctx{.user_ctx = context, .user_cb = callback}, Ctx.callback_);
                 ),
             }
             self.z.dedent(); // end fn listAccepted
