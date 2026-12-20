@@ -459,8 +459,6 @@ pub const PrecomputedClosure = struct {
 
     pub fn fromCfg(
         symbol_spec: sym.SymbolSpec,
-        productions: cfg.CfgProductions,
-        lr0_compact_items: lr0.CompactItems,
         suffix_first: SuffixFirst,
         suffix_nullable: SuffixNullable,
         // Construct the first graph in the same way as LR(0) but with edge
@@ -475,36 +473,14 @@ pub const PrecomputedClosure = struct {
     ) std.mem.Allocator.Error!@This() {
         const n = symbol_spec.nonterminals.count;
         const total_terminals = symbol_spec.terminals.count;
-        // TODO: do not explicitly build `graph_null`
-        const graph_null_impl: lr0.FirstGraph(false).Impl = try .empty(n, allocator);
-        var graph_null: lr0.FirstGraph(false) = .{ .impl = graph_null_impl };
-        defer graph_null.impl.deinit(allocator);
-
-        for (0..n) |nt_usize| {
-            const nt: sym.Nonterminals.Id = @intCast(nt_usize);
-            var it = productions.of(symbol_spec, nt);
-            while (it.next()) |rule| {
-                if (rule.rhs.len == 0)
-                    continue;
-                const dest_nt = switch (rule.rhs[0]) {
-                    .nonterminal => |x| x,
-                    .terminal => continue,
-                };
-                const beta = lr0_compact_items.idOf(rule.id, 1);
-                const beta_nullable = suffix_nullable.query(beta);
-                if (beta_nullable or !suffix_first.query(beta).isEmpty(total_terminals)) {
-                    // The if protects against unproductive nts; isn't
-                    // needed if there's none.
-                    if (beta_nullable) {
-                        try graph_null.impl.addEdge(allocator, nt, dest_nt);
-                    }
-                }
-            }
-        }
+        // The null graph is obtained by wrapping the ordinary first graph
+        // by excluding edges that have non-nullable beta during iteration.
+        const null_graph_impl: NullFirstGraph = .{ .first_graph = first_graph, .suffix_nullable = suffix_nullable };
+        const null_graph: digraph.AbstractDigraph(NullFirstGraph) = .{ .impl = null_graph_impl };
         // Now precompute reachability assuming non-nullable-beta edges don't exist.
-        const null_tarjan = try graph_null.tarjanScc(allocator);
+        const null_tarjan = try null_graph.tarjanScc(allocator);
         defer null_tarjan.free(allocator);
-        const null_reachability = try graph_null.reachability(null_tarjan, allocator);
+        const null_reachability = try null_graph.reachability(null_tarjan, allocator);
         defer null_reachability.free(allocator);
         // Now onto the main loop for K described above
         // Use a scratchpad for each u, recording K(u, v) for all v where it
@@ -587,6 +563,38 @@ pub const PrecomputedClosure = struct {
         return .{ .n = n, .total_terminals = total_terminals, .predictions = predictions.ptr };
     }
 
+    /// See `fromCfg`; implements the `AbstractDigraph` contract
+    const NullFirstGraph = struct {
+        first_graph: F,
+        suffix_nullable: SuffixNullable,
+
+        const F = lr0.FirstGraph(true);
+        pub const V = F.Impl.V; // unsigned integer type capping max # of vertices
+        pub const E = F.Impl.E; // unsigned integer type capping max # of edges
+        pub fn numVertices(self: @This()) V {
+            return self.first_graph.impl.numVertices();
+        }
+        pub const OutEdgeIterator = struct {
+            /// Index in successor list capped by the number edges.
+            index: E,
+
+            pub fn next(self: *@This(), owner: NullFirstGraph, node: V) ?V {
+                const succ = owner.first_graph.impl.succ[node];
+                while (self.index < succ.len) {
+                    defer self.index += 1;
+                    if (owner.suffix_nullable.query(succ.items(.data)[self.index])) {
+                        // Only accept this edge if nullable(beta)
+                        return succ.items(.to)[self.index];
+                    }
+                }
+                return null;
+            }
+        };
+        pub fn outEdgesOf(_: @This(), _: V) OutEdgeIterator {
+            return .{ .index = 0 };
+        }
+    };
+
     pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
         const predictions = self.predictions[0..self.n];
         for (predictions) |slice| {
@@ -635,7 +643,7 @@ pub fn lr1(
     const N = symbol_spec.nonterminals.count;
     var states: InternedStates = .init(allocator, &lr0_automaton.cores, T);
     defer states.deinit();
-    var closure = try PrecomputedClosure.fromCfg(symbol_spec, productions, compact_items, suffix_first, suffix_nullable, first_graph, first_tarjan, first_reachability, allocator);
+    var closure = try PrecomputedClosure.fromCfg(symbol_spec, suffix_first, suffix_nullable, first_graph, first_tarjan, first_reachability, allocator);
     defer closure.deinit(allocator);
 
     try backend.beginTableGen(&symbol_spec, &productions, &compact_items, &states, allocator);
