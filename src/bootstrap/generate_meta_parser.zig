@@ -15,10 +15,11 @@ pub fn main(init: std.process.Init) !void {
     const file = try std.Io.Dir.cwd().createFile(init.io, out_file_name, .{});
     defer file.close(init.io);
 
-    var ds: pgen_core.lr0.DataStructures = .{
+    var ds: pgen_core.lr0.DataStructures(false) = .{
         .allocator = allocator,
         .symbol_spec = meta_cfg.meta_symbol_spec,
         .productions = meta_cfg.meta_productions,
+        .lr0_compact_items = undefined,
     };
     defer ds.deinit();
 

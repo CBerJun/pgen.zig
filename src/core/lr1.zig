@@ -8,6 +8,7 @@ const lr0 = @import("./lr0.zig");
 const sym = @import("./sym.zig");
 const cfg = @import("./cfg.zig");
 const bitset_mod = @import("./bitset.zig");
+const digraph = @import("./digraph.zig");
 const Bitset = bitset_mod.Bitset;
 const BitsetArray = bitset_mod.BitsetArray;
 const BitsetArrayList = bitset_mod.BitsetArrayList;
@@ -462,37 +463,25 @@ pub const PrecomputedClosure = struct {
         lr0_compact_items: lr0.CompactItems,
         suffix_first: SuffixFirst,
         suffix_nullable: SuffixNullable,
+        // Construct the first graph in the same way as LR(0) but with edge
+        // annotations, so that we can access each edge's beta.
+        // TODO: LR(0)'s first graph can include edges with unproductive beta
+        // (if pruning unproductive nt optimization is off) -- I think we will
+        // assume remove unproductive nt to be part of the necessary workflow.
+        first_graph: lr0.FirstGraph(true),
+        first_tarjan: digraph.TarjanSccResult(sym.Nonterminals.Id),
+        first_reachability: digraph.ReachDpResult(sym.Nonterminals.Id),
         allocator: std.mem.Allocator,
     ) std.mem.Allocator.Error!@This() {
-        // TODO: avoid repeating some logic as LR(0)
         const n = symbol_spec.nonterminals.count;
         const total_terminals = symbol_spec.terminals.count;
-        // Construct the first graph in the same way as LR(0), except that we
-        // need to record the production associated with each edge, and that
-        // edges with unproductive beta are removed.
-        // TODO: use `EdgeData`
-        const graph_impl: lr0.FirstGraph.Impl = try .empty(n, allocator);
-        var graph: lr0.FirstGraph = .{ .impl = graph_impl };
-        defer graph.impl.deinit(allocator);
-        // Edge to the LR(0) item whose symbol sequence after dot is the beta
-        const edge_to_beta: [][]lr0.CompactItems.Id = try allocator.alloc([]lr0.CompactItems.Id, n);
-        @memset(edge_to_beta, &.{});
-        defer {
-            for (edge_to_beta) |items| {
-                allocator.free(items);
-            }
-            allocator.free(edge_to_beta);
-        }
         // TODO: do not explicitly build `graph_null`
-        const graph_null_impl: lr0.FirstGraph.Impl = try .empty(n, allocator);
-        var graph_null: lr0.FirstGraph = .{ .impl = graph_null_impl };
+        const graph_null_impl: lr0.FirstGraph(false).Impl = try .empty(n, allocator);
+        var graph_null: lr0.FirstGraph(false) = .{ .impl = graph_null_impl };
         defer graph_null.impl.deinit(allocator);
 
         for (0..n) |nt_usize| {
             const nt: sym.Nonterminals.Id = @intCast(nt_usize);
-            var edge_items: std.ArrayList(lr0.CompactItems.Id) = .empty;
-            errdefer edge_items.deinit(allocator);
-
             var it = productions.of(symbol_spec, nt);
             while (it.next()) |rule| {
                 if (rule.rhs.len == 0)
@@ -506,25 +495,17 @@ pub const PrecomputedClosure = struct {
                 if (beta_nullable or !suffix_first.query(beta).isEmpty(total_terminals)) {
                     // The if protects against unproductive nts; isn't
                     // needed if there's none.
-                    try graph.impl.addEdge(allocator, nt, dest_nt);
-                    try edge_items.append(allocator, beta);
                     if (beta_nullable) {
                         try graph_null.impl.addEdge(allocator, nt, dest_nt);
                     }
                 }
             }
-            edge_to_beta[nt] = try edge_items.toOwnedSlice(allocator);
         }
         // Now precompute reachability assuming non-nullable-beta edges don't exist.
         const null_tarjan = try graph_null.tarjanScc(allocator);
         defer null_tarjan.free(allocator);
         const null_reachability = try graph_null.reachability(null_tarjan, allocator);
         defer null_reachability.free(allocator);
-        // We also need the reachability on the full graph.
-        const full_tarjan = try graph.tarjanScc(allocator);
-        defer full_tarjan.free(allocator);
-        const full_reachability = try graph.reachability(full_tarjan, allocator);
-        defer full_reachability.free(allocator);
         // Now onto the main loop for K described above
         // Use a scratchpad for each u, recording K(u, v) for all v where it
         // may be empty (in such case this v doesn't get a prediction entry).
@@ -549,12 +530,13 @@ pub const PrecomputedClosure = struct {
         while (u < n) : (u += 1) {
             std.debug.print("p-loop u={}\n", .{u});
             scratch_active.unsetAll();
-            const all_x = full_reachability.get(u, full_tarjan);
+            const all_x = first_reachability.get(u, first_tarjan);
             var it_x = all_x.iterator(.{});
             while (it_x.next()) |x_usize| {
                 std.debug.print("  p-loop x={}\n", .{x_usize});
                 const x: sym.Nonterminals.Id = @intCast(x_usize);
-                for (graph.impl.succ[x].items(.to), edge_to_beta[x]) |y, beta| {
+                const mal = first_graph.impl.succ[x];
+                for (mal.items(.to), mal.items(.data)) |y, beta| {
                     std.debug.print("    p-loop y={}\n", .{y});
                     const all_v = null_reachability.get(y, null_tarjan);
                     var it_v = all_v.iterator(.{});
@@ -640,6 +622,9 @@ pub fn lr1(
     compact_items: lr0.CompactItems,
     suffix_first: SuffixFirst,
     suffix_nullable: SuffixNullable,
+    first_graph: lr0.FirstGraph(true),
+    first_tarjan: digraph.TarjanSccResult(sym.Nonterminals.Id),
+    first_reachability: digraph.ReachDpResult(sym.Nonterminals.Id),
     comptime Backend: type,
     backend: *Backend,
     allocator: std.mem.Allocator,
@@ -650,7 +635,7 @@ pub fn lr1(
     const N = symbol_spec.nonterminals.count;
     var states: InternedStates = .init(allocator, &lr0_automaton.cores, T);
     defer states.deinit();
-    var closure = try PrecomputedClosure.fromCfg(symbol_spec, productions, compact_items, suffix_first, suffix_nullable, allocator);
+    var closure = try PrecomputedClosure.fromCfg(symbol_spec, productions, compact_items, suffix_first, suffix_nullable, first_graph, first_tarjan, first_reachability, allocator);
     defer closure.deinit(allocator);
 
     try backend.beginTableGen(&symbol_spec, &productions, &compact_items, &states, allocator);

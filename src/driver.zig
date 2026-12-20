@@ -167,14 +167,6 @@ pub const Driver = struct {
         if (self.config.dump_cfg)
             try explain.cfg(self.allocator, self.stderr, cfg_managed.symbol_spec, cfg_managed.productions, sym_diagnostic);
 
-        var ds: pgen_core.lr0.DataStructures = .{
-            .allocator = self.allocator,
-            .symbol_spec = cfg_managed.symbol_spec,
-            .productions = cfg_managed.productions,
-        };
-        defer ds.deinit();
-        const tarjan = try ds.getFirstTarjan();
-        const first_reachability = try ds.getFirstReachability();
         var compact_items = try pgen_core.lr0.CompactItems.init(cfg_managed.symbol_spec, cfg_managed.productions, self.allocator);
         defer compact_items.deinit();
         var zig_emitter: pgen_core.backend.ZigEmitter = .init(self.output, self.config.indent_spaces);
@@ -190,6 +182,15 @@ pub const Driver = struct {
             // Trick to force `algo` to be comptime available.
             inline .lr0, .slr => |algo| {
                 // LR(0) family
+                var ds: pgen_core.lr0.DataStructures(false) = .{
+                    .allocator = self.allocator,
+                    .symbol_spec = cfg_managed.symbol_spec,
+                    .productions = cfg_managed.productions,
+                    .lr0_compact_items = undefined,
+                };
+                defer ds.deinit();
+                const tarjan = try ds.getFirstTarjan();
+                const first_reachability = try ds.getFirstReachability();
                 switch (has_cr_runtime) {
                     // Well, the trick again.
                     inline else => |has_cr| {
@@ -202,6 +203,17 @@ pub const Driver = struct {
                 }
             },
             .lr1 => {
+                // Set fg_record_edge_item to true, so that we only ever construct
+                // one `lr0.FirstGraph` during LR(1).
+                var ds: pgen_core.lr0.DataStructures(true) = .{
+                    .allocator = self.allocator,
+                    .symbol_spec = cfg_managed.symbol_spec,
+                    .productions = cfg_managed.productions,
+                    .lr0_compact_items = compact_items,
+                };
+                defer ds.deinit();
+                const tarjan = try ds.getFirstTarjan();
+                const first_reachability = try ds.getFirstReachability();
                 var lr0_automaton = try pgen_core.lr0.Automaton.fromCfg(cfg_managed.symbol_spec, cfg_managed.productions, compact_items, tarjan, first_reachability, self.allocator);
                 defer lr0_automaton.deinit();
                 const lr0_nullable = try ds.getNullable();
@@ -210,12 +222,13 @@ pub const Driver = struct {
                 defer suffix_first.deinit(self.allocator);
                 var suffix_nullable = try pgen_core.lr1.SuffixNullable.init(compact_items, lr0_nullable, self.allocator);
                 defer suffix_nullable.deinit(self.allocator);
+                const first_graph = try ds.getFirstGraph();
                 switch (has_cr_runtime) {
                     // Well, the trick again.
                     inline else => |has_cr| {
                         switch (self.config.packing) {
                             inline else => |packing| {
-                                try self.goLr1(has_cr, packing, conflict_resolver, &parser_skeleton, &cfg_managed, lr0_automaton, compact_items, suffix_first, suffix_nullable, sym_diagnostic);
+                                try self.goLr1(has_cr, packing, conflict_resolver, &parser_skeleton, &cfg_managed, lr0_automaton, compact_items, suffix_first, suffix_nullable, first_graph, tarjan, first_reachability, sym_diagnostic);
                             },
                         }
                     },
@@ -237,7 +250,7 @@ pub const Driver = struct {
         comptime packing: pgen_core.backend.PackingTag,
         conflict_resolver: anytype,
         parser_skeleton: *pgen_core.backend.ParserSkeleton,
-        ds: *pgen_core.lr0.DataStructures,
+        ds: *pgen_core.lr0.DataStructures(false),
         cfg_managed: *pgen_core.ast2cfg.CfgManaged,
         compact_items: pgen_core.lr0.CompactItems,
         tarjan: pgen_core.digraph.TarjanSccResult(pgen_core.sym.Nonterminals.Id),
@@ -309,6 +322,9 @@ pub const Driver = struct {
         compact_items: pgen_core.lr0.CompactItems,
         suffix_first: pgen_core.lr1.SuffixFirst,
         suffix_nullable: pgen_core.lr1.SuffixNullable,
+        first_graph: pgen_core.lr0.FirstGraph(true),
+        first_tarjan: pgen_core.digraph.TarjanSccResult(pgen_core.sym.Nonterminals.Id),
+        first_reachability: pgen_core.digraph.ReachDpResult(pgen_core.sym.Nonterminals.Id),
         sym_diagnostic: pgen_core.sym.DiagnosticInfo,
     ) Error!void {
         const cr_passed = if (has_cr) conflict_resolver.? else {};
@@ -330,6 +346,9 @@ pub const Driver = struct {
             compact_items,
             suffix_first,
             suffix_nullable,
+            first_graph,
+            first_tarjan,
+            first_reachability,
             @TypeOf(backend),
             &backend,
             self.allocator,

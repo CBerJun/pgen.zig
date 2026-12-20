@@ -6,17 +6,23 @@ const digraph = @import("./digraph.zig");
 const cfg = @import("./cfg.zig");
 const sym = @import("./sym.zig");
 
-// TODO: optionally record corresponding LR(0) item on edges, for LR(1)
-pub const FirstGraph = digraph.AbstractDigraph(digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.Id, void));
+/// See `firstGraph`.
+pub fn FirstGraph(comptime record_edge_items: bool) type {
+    const EdgeData = if (record_edge_items) CompactItems.Id else void;
+    return digraph.AbstractDigraph(digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.Id, EdgeData));
+}
 
 /// Graph of nonterminals.
 /// Edge u -> v iff there is a production for u starting with v. This
-/// graph can contain self loops and parallel edges, though parallel
-/// edges are redundant (the number don't have to reflect how many such
-/// productions exist)
-pub fn firstGraph(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, allocator: std.mem.Allocator) std.mem.Allocator.Error!FirstGraph {
-    const graph_impl: FirstGraph.Impl = try .empty(symbol_spec.nonterminals.count, allocator);
-    var graph: FirstGraph = .{ .impl = graph_impl };
+/// graph can contain self loops and parallel edges. Each edge corresponds to
+/// one distinct production "u -> v beta".
+/// If `record_edge_items`, then each edge with underlying production "u -> v beta"
+/// gets an edge data: the LR(0) item ID of the item "u -> v . beta". `compact_items`
+/// should be undefined if `!record_edge_items`.
+pub fn firstGraph(comptime record_edge_items: bool, symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, compact_items: CompactItems, allocator: std.mem.Allocator) std.mem.Allocator.Error!FirstGraph(record_edge_items) {
+    const F = FirstGraph(record_edge_items);
+    const graph_impl: F.Impl = try .empty(symbol_spec.nonterminals.count, allocator);
+    var graph: F = .{ .impl = graph_impl };
     errdefer graph.impl.deinit(allocator);
     for (0..symbol_spec.nonterminals.count) |nt_usize| {
         const nt: sym.Nonterminals.Id = @intCast(nt_usize);
@@ -24,7 +30,14 @@ pub fn firstGraph(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, 
         while (it.next()) |rule| {
             if (rule.rhs.len > 0) {
                 switch (rule.rhs[0]) {
-                    .nonterminal => |x| try graph.impl.addEdge(allocator, nt, x),
+                    .nonterminal => |x| {
+                        if (record_edge_items) {
+                            const item = compact_items.idOf(rule.id, 1);
+                            try graph.impl.addEdgeData(allocator, nt, x, item);
+                        } else {
+                            try graph.impl.addEdge(allocator, nt, x);
+                        }
+                    },
                     .terminal => {},
                 }
             }
@@ -902,82 +915,87 @@ pub const Automaton = struct {
 };
 
 /// Convenient data structure manager.
-pub const DataStructures = struct {
-    allocator: std.mem.Allocator,
-    symbol_spec: sym.SymbolSpec,
-    productions: cfg.CfgProductions,
+/// `fg_record_edge_item` is for `FirstGraph`.
+pub fn DataStructures(comptime fg_record_edge_item: bool) type {
+    return struct {
+        allocator: std.mem.Allocator,
+        symbol_spec: sym.SymbolSpec,
+        productions: cfg.CfgProductions,
+        /// Can be undefined if `!fg_record_edge_item`.
+        lr0_compact_items: CompactItems,
 
-    first_graph: ?FirstGraph = null,
-    first_tarjan: ?digraph.TarjanSccResult(sym.Nonterminals.Id) = null,
-    first_reachability: ?digraph.ReachDpResult(sym.Nonterminals.Id) = null,
-    def_use: ?DefUse = null,
-    nullable: ?std.DynamicBitSetUnmanaged = null,
-    first_set: ?DpBasedSets = null,
-    follow_set: ?DpBasedSets = null,
+        first_graph: ?FirstGraph(fg_record_edge_item) = null,
+        first_tarjan: ?digraph.TarjanSccResult(sym.Nonterminals.Id) = null,
+        first_reachability: ?digraph.ReachDpResult(sym.Nonterminals.Id) = null,
+        def_use: ?DefUse = null,
+        nullable: ?std.DynamicBitSetUnmanaged = null,
+        first_set: ?DpBasedSets = null,
+        follow_set: ?DpBasedSets = null,
 
-    pub fn deinit(self: *@This()) void {
-        if (self.first_graph) |g| g.impl.deinit(self.allocator);
-        if (self.first_tarjan) |t| t.free(self.allocator);
-        if (self.first_reachability) |r| r.free(self.allocator);
-        if (self.def_use) |d| d.free(self.allocator);
-        if (self.nullable) |*n| n.deinit(self.allocator);
-        if (self.first_set) |f| f.free(self.allocator);
-        if (self.follow_set) |f| f.free(self.allocator);
-    }
+        pub fn deinit(self: *@This()) void {
+            if (self.first_graph) |g| g.impl.deinit(self.allocator);
+            if (self.first_tarjan) |t| t.free(self.allocator);
+            if (self.first_reachability) |r| r.free(self.allocator);
+            if (self.def_use) |d| d.free(self.allocator);
+            if (self.nullable) |*n| n.deinit(self.allocator);
+            if (self.first_set) |f| f.free(self.allocator);
+            if (self.follow_set) |f| f.free(self.allocator);
+        }
 
-    pub fn getFirstGraph(self: *@This()) std.mem.Allocator.Error!FirstGraph {
-        if (self.first_graph) |f|
+        pub fn getFirstGraph(self: *@This()) std.mem.Allocator.Error!FirstGraph(fg_record_edge_item) {
+            if (self.first_graph) |f|
+                return f;
+            const f = try firstGraph(fg_record_edge_item, self.symbol_spec, self.productions, self.lr0_compact_items, self.allocator);
+            self.first_graph = f;
             return f;
-        const f = try firstGraph(self.symbol_spec, self.productions, self.allocator);
-        self.first_graph = f;
-        return f;
-    }
+        }
 
-    pub fn getFirstTarjan(self: *@This()) std.mem.Allocator.Error!digraph.TarjanSccResult(sym.Nonterminals.Id) {
-        if (self.first_tarjan) |t|
+        pub fn getFirstTarjan(self: *@This()) std.mem.Allocator.Error!digraph.TarjanSccResult(sym.Nonterminals.Id) {
+            if (self.first_tarjan) |t|
+                return t;
+            const t = try (try self.getFirstGraph()).tarjanScc(self.allocator);
+            self.first_tarjan = t;
             return t;
-        const t = try (try self.getFirstGraph()).tarjanScc(self.allocator);
-        self.first_tarjan = t;
-        return t;
-    }
+        }
 
-    pub fn getFirstReachability(self: *@This()) std.mem.Allocator.Error!digraph.ReachDpResult(sym.Nonterminals.Id) {
-        if (self.first_reachability) |r|
+        pub fn getFirstReachability(self: *@This()) std.mem.Allocator.Error!digraph.ReachDpResult(sym.Nonterminals.Id) {
+            if (self.first_reachability) |r|
+                return r;
+            const r = try (try self.getFirstGraph()).reachability(try self.getFirstTarjan(), self.allocator);
+            self.first_reachability = r;
             return r;
-        const r = try (try self.getFirstGraph()).reachability(try self.getFirstTarjan(), self.allocator);
-        self.first_reachability = r;
-        return r;
-    }
+        }
 
-    pub fn getDefUse(self: *@This()) std.mem.Allocator.Error!DefUse {
-        if (self.def_use) |du|
+        pub fn getDefUse(self: *@This()) std.mem.Allocator.Error!DefUse {
+            if (self.def_use) |du|
+                return du;
+            const du = try DefUse.fromCfg(self.symbol_spec, self.productions, self.allocator);
+            self.def_use = du;
             return du;
-        const du = try DefUse.fromCfg(self.symbol_spec, self.productions, self.allocator);
-        self.def_use = du;
-        return du;
-    }
+        }
 
-    pub fn getNullable(self: *@This()) std.mem.Allocator.Error!std.DynamicBitSetUnmanaged {
-        if (self.nullable) |n|
+        pub fn getNullable(self: *@This()) std.mem.Allocator.Error!std.DynamicBitSetUnmanaged {
+            if (self.nullable) |n|
+                return n;
+            const n = try nullableAnalysis(self.symbol_spec, self.productions, try self.getDefUse(), self.allocator);
+            self.nullable = n;
             return n;
-        const n = try nullableAnalysis(self.symbol_spec, self.productions, try self.getDefUse(), self.allocator);
-        self.nullable = n;
-        return n;
-    }
+        }
 
-    pub fn getFirstSet(self: *@This()) std.mem.Allocator.Error!DpBasedSets {
-        if (self.first_set) |fs|
+        pub fn getFirstSet(self: *@This()) std.mem.Allocator.Error!DpBasedSets {
+            if (self.first_set) |fs|
+                return fs;
+            const fs = try firstSet(self.symbol_spec, self.productions, try self.getNullable(), self.allocator);
+            self.first_set = fs;
             return fs;
-        const fs = try firstSet(self.symbol_spec, self.productions, try self.getNullable(), self.allocator);
-        self.first_set = fs;
-        return fs;
-    }
+        }
 
-    pub fn getFollowSet(self: *@This()) std.mem.Allocator.Error!DpBasedSets {
-        if (self.follow_set) |fs|
+        pub fn getFollowSet(self: *@This()) std.mem.Allocator.Error!DpBasedSets {
+            if (self.follow_set) |fs|
+                return fs;
+            const fs = try followSet(self.symbol_spec, self.productions, try self.getNullable(), try self.getFirstSet(), self.allocator);
+            self.follow_set = fs;
             return fs;
-        const fs = try followSet(self.symbol_spec, self.productions, try self.getNullable(), try self.getFirstSet(), self.allocator);
-        self.follow_set = fs;
-        return fs;
-    }
-};
+        }
+    };
+}
