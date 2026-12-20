@@ -56,6 +56,9 @@ pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler
             }
             self.conflict_handler = .{ .allocator = allocator, .conflict_resolver = self.conflict_resolver };
             self.conflict_handler.beginTableGen(productions, compact_items, states);
+            // Enable CLR(1)-specific optimizations; disabling shouldn't affect
+            // correctness.
+            self.skeleton.error_recovery_style = .clr1;
         }
 
         pub fn beginState(self: *@This(), id: lr1_core.InternedStates.Id) Error!void {

@@ -35,10 +35,14 @@ pub const ParserSkeleton = struct {
         /// This makes `accepts`, `listAccepted` significantly cheaper (no
         /// simulation run, and `accepts` is O(1)).
         pure_lr0,
-        // Canonical LR(1) in the future would introduce another style; rollback
-        // would be a no-op. Conflict resolution is allowed. Since our packer
-        // compresses the table losslessly (instead of making rejects reduce
-        // for maximal packing), these properties are preserved.
+        /// Only works for canonical LR(1). Rollback would be a no-op since
+        /// CLR(1) only reduces precisely when the lookahead permits this
+        /// reduction, so a bad token would immediately fail on first lookup.
+        /// Conflict resolution is allowed (Bison-style `%nonassoc` is bad but
+        /// we don't have that). Since our packer compresses the table losslessly
+        /// (instead of making rejects reduce for maximal packing), these
+        /// properties are preserved.
+        clr1,
     };
 
     pub const Config = struct {
@@ -483,7 +487,9 @@ pub const ParserSkeleton = struct {
         self.z.indent(); // fn feed
         try self.z.writeLine("const T = @intFromEnum(token.tag);");
         switch (self.error_recovery_style) {
-            .conservative => try self.z.writeLines(
+            .conservative, .clr1 => try self.z.writeLines(
+                // Invariant: We always pause after a successful shift; further
+                // reduction requires the next lookahead which is unknown yet.
                 \\while (true) {
                 \\    const state = self.state_stack.getLast();
                 \\    switch (action(state, T)) {
@@ -577,6 +583,15 @@ pub const ParserSkeleton = struct {
                 \\    .reduce => unreachable,
                 \\};
             ),
+            .clr1 => try self.z.writeLines(
+                // CLR(1) immediately reject a bad token, since its reduction
+                // precisely consider the lookaheads
+                \\_ = allocator;
+                \\return switch (action(self.state_stack.getLast(), T)) {
+                \\    .shift, .accept, .reduce => true,
+                \\    .reject => false,
+                \\};
+            ),
         }
         self.z.dedent(); // end fn accepts
         try self.z.writeLine("}");
@@ -599,8 +614,9 @@ pub const ParserSkeleton = struct {
                 \\}
             ),
             // If you check the implementation of `accepts` and `feed` for pure
-            // LR(0), you'll see `feedSafe` collapses to `feed`.
-            .pure_lr0 => try self.z.writeLine("pub const feedSafe = feed;"),
+            // LR(0) or CLR(1), you'll see the conservative `feedSafe` collapses
+            // to the corresponding `feed`.
+            .pure_lr0, .clr1 => try self.z.writeLine("pub const feedSafe = feed;"),
         }
         try self.z.writeNewline();
 
@@ -642,9 +658,11 @@ pub const ParserSkeleton = struct {
                     \\    return std.mem.Allocator.Error.OutOfMemory;
                     \\}
                 ),
-                .pure_lr0 => try self.z.writeLines(
-                    // See `accepts` implementation. All non-reject terminals will
-                    // be shifted/accepted.
+                .pure_lr0, .clr1 => try self.z.writeLines(
+                    // See `accepts` implementations. All non-reject terminals will
+                    // be shifted, reduced*, or accepted.
+                    // *: Only for CLR(1). In pure LR(0) reduce comes as whole
+                    //    row and we shouldn't pause at a all-reduce state.
                     \\_ = allocator;
                     \\listNonRejectTerminals(state, context, callback);
                 ),
