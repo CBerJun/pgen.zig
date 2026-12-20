@@ -399,8 +399,12 @@ const AstToCfg = struct {
     }
 
     // Optimization: get rid of unproductive/unreachable nonterminals and
-    // productions.
+    // productions. Initially, this is intended as an optimization but it
+    // slowly turns out that LR(1) and better algorithms can be complicated
+    // if we want to support grammar with unproductive nt, so this step becomes
+    // essential. Unreachable remains optional.
     // Only call after the grammar has been built.
+    // TODO: make unreachable pruning optional?
     fn removeUseless(self: *@This()) std.mem.Allocator.Error!void {
         const n_rules = self.pm.productions.items.len;
         const n_nts = self.aux_nt; // aux_nt is total nts once we're done generating CFG

@@ -445,7 +445,9 @@ pub const PrecomputedClosure = struct {
     // Essentially, we can treat edges whose beta is unproductive (empty FIRST
     // *and* non-nullable) as non-existent. `null_propagate` doesn't have the
     // issue since all edges with nullable(beta) are preserved anyway, but
-    // pruning these edges also wouldn't affect `null_propagate`.
+    // pruning these edges also wouldn't affect `null_propagate`. We've decided
+    // to take the assumption that the incoming CFG is productive: so this step
+    // becomes a no-op.
     //
     // For implementation, we construct the graph explicitly first, with bad
     // edges pruned as mentioned above. We compute the reachability using
@@ -463,9 +465,6 @@ pub const PrecomputedClosure = struct {
         suffix_nullable: SuffixNullable,
         // Construct the first graph in the same way as LR(0) but with edge
         // annotations, so that we can access each edge's beta.
-        // TODO: LR(0)'s first graph can include edges with unproductive beta
-        // (if pruning unproductive nt optimization is off) -- I think we will
-        // assume remove unproductive nt to be part of the necessary workflow.
         first_graph: lr0.FirstGraph(true),
         first_tarjan: digraph.TarjanSccResult(sym.Nonterminals.Id),
         first_reachability: digraph.ReachDpResult(sym.Nonterminals.Id),
@@ -609,7 +608,8 @@ pub const PrecomputedClosure = struct {
 };
 
 /// Canonical LR(1) builder. Relies on a built LR(0) automaton. `backend` works
-/// in a very similar way as `lr0.lr0()`.
+/// in a very similar way as `lr0.lr0()`. **Assumes** that the grammar is
+/// productive (has no unproductive nt).
 ///
 /// Backend must implement the following methods (`self: *Backend` omitted;
 /// note `InternedStates` here refers LR(1)'s, not LR(0)'s):
@@ -769,14 +769,16 @@ pub fn lr1(
                             neighbor_la.assign(closure_lookaheads.at(lhs), T);
                         } else {
                             // Shouldn't happen unless there's unproductive nts.
-                            neighbor_la.clear(T);
+                            unreachable;
+                            // neighbor_la.clear(T);
                         }
                     },
                 }
             }
             if (neighbor_lookahead_sets.allEmpty()) {
                 // Can only happen if there's unproductive nts.
-                continue;
+                unreachable;
+                // continue;
             }
             const intern_result = try states.intern(edge.state, neighbor_lookahead_sets);
             const neighbor_state = intern_result.id;
