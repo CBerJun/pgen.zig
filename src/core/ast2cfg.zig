@@ -357,7 +357,17 @@ const AstToCfg = struct {
 
     /// Lastly, sort production list and generate the pact representation.
     pub fn getResult(self: *@This()) std.mem.Allocator.Error!struct { sym.SymbolSpec, cfg.CfgProductions } {
-        try self.removeUseless();
+        const productivity_outcome = try self.removeUseless();
+        switch (productivity_outcome) {
+            .empty_language => {
+                // Return an empty production list
+                const pact = try self.allocator.alloc(cfg.CfgProductions.Id, self.symbol_spec.nonterminals.count);
+                errdefer self.allocator.free(pact);
+                @memset(pact, 0);
+                return .{ self.symbol_spec, cfg.CfgProductions{ .count = 0, .lhs = &.{}, .pact = pact.ptr, .rhs = &.{} } };
+            },
+            .normal_language => {}, // should normally be this
+        }
         const productions = try self.pm.productions.toOwnedSlice(self.allocator);
         errdefer self.allocator.free(productions);
         const total_productions: cfg.CfgProductions.Id = @intCast(productions.len);
@@ -415,7 +425,7 @@ const AstToCfg = struct {
     // if we want to support grammar with unproductive nt, so this step becomes
     // essential. Unreachable remains optional (`self.prune_unreachable`).
     // Only call after the grammar has been built.
-    fn removeUseless(self: *@This()) std.mem.Allocator.Error!void {
+    fn removeUseless(self: *@This()) std.mem.Allocator.Error!enum { empty_language, normal_language } {
         const n_rules = self.pm.productions.items.len;
         const n_nts = self.aux_nt; // aux_nt is total nts once we're done generating CFG
         const entry_nt = self.symbol_spec.nonterminals.entry;
@@ -487,6 +497,15 @@ const AstToCfg = struct {
         }
 
         // We've now marked all productive nts and rules.
+        // Consider the extreme case where the entry proves to be unproductive,
+        // then the language is empty and there is no more processing needed;
+        // we still accept since an empty language is technically still a valid
+        // language. And there's no need for a detailed "what nts are unproductive"
+        // warning in such case.
+        if (!nt_productive.isSet(entry_nt)) {
+            self.aggregator.add(.warning, "the language is empty because the entry nonterminal is unproductive", .{});
+            return .empty_language;
+        }
         try self.emitBadNtWarning(nt_productive, .unset, "the following nonterminals are unproductive: {s}");
 
         // Before we go for getting rid of unproductive things, we can actually
@@ -522,25 +541,24 @@ const AstToCfg = struct {
                 try defs[self.pm.production_lhs.items[rule_id]].append(self.scrap_allocator, @intCast(rule_id));
             }
 
-            // This condition check is necessary because the following code assumes
-            // entry is reachable; but if the entry is unproductive it should be
-            // considered unreachable (and therefore everything is unreachable).
-            if (nt_productive.isSet(entry_nt)) {
-                // DFS starting from entry to mark used nts as reachable.
-                var stack: std.ArrayList(sym.Nonterminals.Id) = .empty;
-                defer stack.deinit(self.scrap_allocator);
-                try stack.append(self.scrap_allocator, entry_nt);
-                reachable.set(entry_nt);
-                while (stack.pop()) |nt| {
-                    for (defs[nt].items) |rule_id| {
-                        for (self.pm.productions.items[rule_id]) |symbol| {
-                            switch (symbol) {
-                                .terminal => {},
-                                .nonterminal => |nt_used| if (!reachable.isSet(nt_used)) {
-                                    reachable.set(nt_used);
-                                    try stack.append(self.scrap_allocator, nt_used);
-                                },
-                            }
+            // The following code assumes entry is reachable; the entry should
+            // be considered unreachable only if it's unproductive, which we
+            // have ruled out (and in that case everything is unreachable).
+
+            // DFS starting from entry to mark used nts as reachable.
+            var stack: std.ArrayList(sym.Nonterminals.Id) = .empty;
+            defer stack.deinit(self.scrap_allocator);
+            try stack.append(self.scrap_allocator, entry_nt);
+            reachable.set(entry_nt);
+            while (stack.pop()) |nt| {
+                for (defs[nt].items) |rule_id| {
+                    for (self.pm.productions.items[rule_id]) |symbol| {
+                        switch (symbol) {
+                            .terminal => {},
+                            .nonterminal => |nt_used| if (!reachable.isSet(nt_used)) {
+                                reachable.set(nt_used);
+                                try stack.append(self.scrap_allocator, nt_used);
+                            },
                         }
                     }
                 }
@@ -677,6 +695,7 @@ const AstToCfg = struct {
                 psa_owned = false; // ownership transferred
             }
         }
+        return .normal_language;
     }
 
     /// Help for `removeUseless` to emit a "unreachable/unproductive nt" warning.
