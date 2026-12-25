@@ -75,7 +75,8 @@ pub fn SwitchGotoHandler(comptime StateId: type) type {
 /// it's better to index by the nonterminal first and use state as offset,
 /// since states are more likely to be "distinct" (not every state will have
 /// a nonempty GOTO row, but every nonterminal will be used to transition in
-/// some row). The arrays involved are:
+/// some row). We also get the bonus that no two nonempty columns are identical
+/// (see below), which simplifies code. The arrays involved are:
 /// - packed: compressed array of state (nullable)
 /// - base: offset in packed for each nonterminal (non-nullable)
 pub fn PackerGotoHandler(comptime StateId: type) type {
@@ -116,47 +117,6 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
         pub fn goto(self: *@This(), allocator: std.mem.Allocator, nt: sym.Nonterminals.Id, state: StateId) std.mem.Allocator.Error!void {
             try self.table[nt].append(allocator, .{ .state = self.currentState(), .new_state = state });
         }
-
-        /// This is a bit different from ACTION packer's `MaterializedRow`, since
-        /// we don't need to allocate additional memory: but we do need to sort
-        /// the entries (so we sort them in place).
-        const MaterializedRow = struct {
-            /// Borrowed but sorted in place
-            entries: []Entry,
-
-            fn entryLessThan(_: void, a: Entry, b: Entry) bool {
-                return a.state < b.state;
-            }
-
-            pub fn init(entries: []Entry) @This() {
-                std.mem.sortUnstable(Entry, entries, {}, entryLessThan);
-                return .{ .entries = entries };
-            }
-
-            pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
-                _ = allocator;
-                self.* = undefined;
-            }
-
-            /// Linear scan, since we already sorted. This `mustEql` is always
-            /// accurate (an `eql` implementation is also like this).
-            pub fn mustEql(self: @This(), other: @This()) bool {
-                if (self.entries.len != other.entries.len)
-                    return false;
-                if (self.entries.ptr == other.entries.ptr)
-                    return true;
-                for (self.entries, other.entries) |a, b|
-                    if (!std.meta.eql(a, b))
-                        return false;
-                return true;
-            }
-
-            pub fn hash(self: @This()) u64 {
-                // We can optimize a bit since `Entry` should occupy a power of 2 bytes
-                comptime std.debug.assert(std.meta.hasUniqueRepresentation(Entry));
-                return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(self.entries));
-            }
-        };
 
         /// Similar logic to `Packer`, but rejecting has undefined behavior, so
         /// more aggressive optimization can be done.
@@ -203,16 +163,13 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
             // Now pack them in according to that order.
             var low_zero: usize = 0; // Lowest unoccupied index in packed, a nonnegative `Offset`
             var max_nonnegative_base: Offset = 0; // Nonnegative
-            var row_map: std.HashMapUnmanaged(sym.Nonterminals.Id, void, packer_common.RowHashContext(MaterializedRow, StateId), std.hash_map.default_max_load_percentage) = .empty;
-            defer row_map.deinit(allocator);
-            var prev_sort_entry = sort_entries[0];
-            var materialized_rows = try packer_common.MaterializedRows(MaterializedRow, StateId).init(allocator, num_nts);
-            defer materialized_rows.deinit();
-            const hash_context: packer_common.RowHashContext(MaterializedRow, StateId) = .{
-                .materialized_rows = materialized_rows,
-            };
+            // ! One important property unique to GOTO table that ACTION does not
+            // have, which simplify things: a destination state can only appear
+            // in one column (under the same nonterminal). Therefore, it is impossible
+            // to have two identical, nonempty columns! Since we index the packed
+            // table by nonterminal, that means we don't need to check duplicate packed
+            // rows to share a base since that'd be a noop!
             for (sort_entries) |sort_entry| {
-                defer prev_sort_entry = sort_entry;
                 const nt = sort_entry.row;
                 if (sort_entry.isNoException()) {
                     // If row is empty (no exception), we assign undefined since no
@@ -221,25 +178,6 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
                     // `t_base[nt]` is undefined
                     continue;
                 }
-                // Check for identical row to share an offset
-                try materialized_rows.materializeAssert(nt, .init(self.table[nt].items));
-                if (row_map.getKeyContext(nt, hash_context)) |identical_nt| {
-                    t_base[nt] = t_base[identical_nt];
-                    std.debug.assert(prev_sort_entry.possiblyIdenticalWith(sort_entry));
-                    materialized_rows.dematerializeAssert(nt);
-                    continue;
-                }
-                // Clear the hashmap if sort entry changes (at the boundary)
-                if (!prev_sort_entry.possiblyIdenticalWith(sort_entry)) {
-                    // The materialized rows can also be cleared.
-                    var it = row_map.keyIterator();
-                    while (it.next()) |key| {
-                        materialized_rows.dematerializeAssert(key.*);
-                    }
-                    row_map.clearRetainingCapacity();
-                }
-                // Record this row as this row is not already present
-                try row_map.putContext(allocator, nt, {}, hash_context);
                 // Find a spot in packed table to insert the row (greedy).
                 const n = t_packed.items.len;
                 // Base defaults to n, when no candidate below n works.
