@@ -487,28 +487,7 @@ const AstToCfg = struct {
         }
 
         // We've now marked all productive nts and rules.
-        const n_user_nts = self.symbol_spec.nonterminals.count; // remember `symbol_spec` is the old spec
-        report_unproductive: {
-            // TODO: switch to our `Bitset`
-            const unproductive_cnt = n_nts - nt_productive.count();
-            if (unproductive_cnt == 0)
-                break :report_unproductive;
-            var it = nt_productive.iterator(.{ .kind = .unset });
-            var writer: std.Io.Writer.Allocating = .init(self.scrap_allocator);
-            defer writer.deinit();
-            var first = true;
-            while (it.next()) |bad_nt| {
-                // No aux nt: it's ok since all aux nts are good unless their
-                // operand is bad, so there's no need to report aux nts.
-                if (bad_nt >= n_user_nts)
-                    break;
-                if (!first)
-                    writer.writer.writeAll(", ") catch return std.mem.Allocator.Error.OutOfMemory;
-                first = false;
-                self.writeNtDisplayName(&writer.writer, @intCast(bad_nt)) catch return std.mem.Allocator.Error.OutOfMemory;
-            }
-            self.aggregator.add(.warning, "the following nonterminals are unproductive: {s}", .{writer.written()});
-        }
+        try self.emitBadNtWarning(nt_productive, .unset, "the following nonterminals are unproductive: {s}");
 
         // Before we go for getting rid of unproductive things, we can actually
         // insert another optimization here, then relabel nts just once (saves
@@ -574,6 +553,7 @@ const AstToCfg = struct {
             nt_productive.toggleSet(reachable);
             // `nt_productive` HAS ITS MEANING CHANGED, now it selects all nts
             // that are productive but unreachable.
+            try self.emitBadNtWarning(nt_productive, .set, "the following nonterminals are unreachable: {s}");
             {
                 var it = nt_productive.iterator(.{});
                 while (it.next()) |nt| {
@@ -582,28 +562,8 @@ const AstToCfg = struct {
                         rule_productive.unset(rule_id);
                 }
             }
-            report_unreachable: { // similar to `report_unproductive`
-                // TODO: switch to our `Bitset`
-                // TODO: repeated code?
-                const unreachable_cnt = nt_productive.count();
-                if (unreachable_cnt == 0)
-                    break :report_unreachable;
-                var it = nt_productive.iterator(.{});
-                var writer: std.Io.Writer.Allocating = .init(self.scrap_allocator);
-                defer writer.deinit();
-                var first = true;
-                while (it.next()) |bad_nt| {
-                    if (bad_nt >= n_user_nts)
-                        break;
-                    if (!first)
-                        writer.writer.writeAll(", ") catch return std.mem.Allocator.Error.OutOfMemory;
-                    first = false;
-                    self.writeNtDisplayName(&writer.writer, @intCast(bad_nt)) catch return std.mem.Allocator.Error.OutOfMemory;
-                }
-                self.aggregator.add(.warning, "the following nonterminals are unreachable: {s}", .{writer.written()});
-            }
             // `rule_productive` HAS ITS MEANING CHANGED, now it selects all
-            // rules that are both productive and reachable. We still keep the
+            // rules that are both productive and reachable. We only use the
             // property that "if a rule is not in it, then it is useless".
         }
         // `nt_productive` keeps its meaning when `!prune_unreachable`.
@@ -717,6 +677,38 @@ const AstToCfg = struct {
                 psa_owned = false; // ownership transferred
             }
         }
+    }
+
+    /// Help for `removeUseless` to emit a "unreachable/unproductive nt" warning.
+    /// `which` and `nts` (length is # nts) determine which nonterminals are bad.
+    /// `message` has a single "{s}" placeholder replaced by the nt list. No
+    /// warning emitted if there's no bad nt.
+    fn emitBadNtWarning(self: @This(), nts: std.DynamicBitSetUnmanaged, comptime which: std.bit_set.IteratorOptions.Type, comptime message: []const u8) std.mem.Allocator.Error!void {
+        const bad_cnt = switch (which) {
+            .unset => nts.bit_length - nts.count(),
+            .set => nts.count(),
+        };
+        if (bad_cnt == 0) {
+            return;
+        }
+        var it = nts.iterator(.{ .kind = which });
+        var writer: std.Io.Writer.Allocating = .init(self.scrap_allocator);
+        defer writer.deinit();
+        var first = true;
+        // Remember `symbol_spec` is the old AST spec, so its nt count naturally
+        // excludes aux ones.
+        const n_user_nts = self.symbol_spec.nonterminals.count;
+        while (it.next()) |bad_nt| {
+            // No aux nt: it's ok since all aux nts are good unless their
+            // operand is bad, so there's no need to report aux nts.
+            if (bad_nt >= n_user_nts)
+                break;
+            if (!first)
+                writer.writer.writeAll(", ") catch return std.mem.Allocator.Error.OutOfMemory;
+            first = false;
+            self.writeNtDisplayName(&writer.writer, @intCast(bad_nt)) catch return std.mem.Allocator.Error.OutOfMemory;
+        }
+        self.aggregator.add(.warning, message, .{writer.written()});
     }
 
     fn writeNtDisplayName(self: @This(), writer: *std.Io.Writer, old_nt: sym.Nonterminals.Id) std.Io.Writer.Error!void {
