@@ -527,7 +527,8 @@ const AstToCfg = struct {
         if (self.prune_unreachable) {
             reachable = try std.DynamicBitSetUnmanaged.initEmpty(self.scrap_allocator, n_nts);
             // For each nt, all productions that have it as lhs:
-            // TODO: `defs` seem unnecessary??
+            // (Remember the CFG has not been built, so we have to precompute
+            // it! Once `CfgProductions` is built this query is free)
             var defs = try self.scrap_allocator.alloc(std.ArrayList(cfg.CfgProductions.Id), n_nts);
             @memset(defs, .empty);
             defer {
