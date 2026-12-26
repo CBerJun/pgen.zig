@@ -14,7 +14,7 @@ const BitsetArray = bitset_mod.BitsetArray;
 const BitsetArrayList = bitset_mod.BitsetArrayList;
 
 /// If a `Symbol` is nullable from precomputed nullable analysis.
-pub fn symbol_nullable(symbol: cfg.Symbol, nullable_per_nonterminal: std.DynamicBitSetUnmanaged) bool {
+pub fn symbol_nullable(symbol: cfg.Symbol, nullable_per_nonterminal: std.bit_set.Dynamic) bool {
     return switch (symbol) {
         .terminal => false,
         .nonterminal => |nt| nullable_per_nonterminal.isSet(nt),
@@ -31,7 +31,7 @@ pub const SuffixFirst = struct {
     /// number of terminals.
     table: BitsetArray,
 
-    pub fn init(compact_items: lr0.CompactItems, total_terminals: sym.Terminals.Id, nullable_per_nonterminal: std.DynamicBitSetUnmanaged, first_of_nonterminal: lr0.DpBasedSets, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+    pub fn init(compact_items: lr0.CompactItems, total_terminals: sym.Terminals.Id, nullable_per_nonterminal: std.bit_set.Dynamic, first_of_nonterminal: lr0.DpBasedSets, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
         const dp = try BitsetArray.initEmpty(allocator, compact_items.totalItems(), total_terminals);
         errdefer dp.deinit(allocator);
         // Base case: dp[a -> x_0 x_1 ... x_n .] = empty set
@@ -83,10 +83,10 @@ pub const SuffixFirst = struct {
 /// table first.
 pub const SuffixNullable = struct {
     /// The table is indexed by an LR(0) item ID, same as FIRST above.
-    table: std.DynamicBitSetUnmanaged,
+    table: std.bit_set.Dynamic,
 
-    pub fn init(compact_items: lr0.CompactItems, nullable_per_nonterminal: std.DynamicBitSetUnmanaged, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
-        var dp = try std.DynamicBitSetUnmanaged.initEmpty(allocator, compact_items.totalItems());
+    pub fn init(compact_items: lr0.CompactItems, nullable_per_nonterminal: std.bit_set.Dynamic, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+        var dp = try std.bit_set.Dynamic.initEmpty(allocator, compact_items.totalItems());
         errdefer dp.deinit(allocator);
         // Base case: dp[a -> x_0 x_1 ... x_n .] = true (empty suffix)
         // Transition:
@@ -430,7 +430,7 @@ pub const PrecomputedClosure = struct {
         /// If nt u is not already active, then S[u] is filled with 0 first,
         /// then unioned with whatever that needs to be unioned to it, then it
         /// is set.
-        S_active: *std.DynamicBitSetUnmanaged,
+        S_active: *std.bit_set.Dynamic,
         source_lr0: lr0.CompactItems.Id,
         source_la: Bitset, // this is the L
         lr0_compact_items: lr0.CompactItems,
@@ -558,7 +558,7 @@ pub const PrecomputedClosure = struct {
         defer scratch_bitsets.deinit(allocator);
         // Record whether each of `scratch_bitsets` is active. If nonactive, its
         // bits are undefined.
-        var scratch_active = try std.DynamicBitSetUnmanaged.initEmpty(allocator, n);
+        var scratch_active = try std.bit_set.Dynamic.initEmpty(allocator, n);
         defer scratch_active.deinit(allocator);
         var predictions = try allocator.alloc([]Prediction, n);
         @memset(predictions, &.{});
@@ -734,7 +734,7 @@ pub fn lr1(
     // init it before using if it's not already active. To lookup
     // `closure_lookaheads`, you MUST check that nt is active first; otherwise
     // return the empty set.
-    var closure_la_active = try std.DynamicBitSetUnmanaged.initEmpty(allocator, N);
+    var closure_la_active = try std.bit_set.Dynamic.initEmpty(allocator, N);
     defer closure_la_active.deinit(allocator);
 
     // We process each state once, starting with 0 (entry state). New states

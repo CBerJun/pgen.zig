@@ -86,7 +86,7 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
             try self.shift(self.symbol_spec.?.terminals.eoi, 0);
         }
         pub fn reduce(self: *@This(), production: cfg.CfgProductions.Id) Error!void {
-            const row = &self.action_table.items[self.action_table.items.len - 1];
+            const row = self.action_table.lastPtr().?;
             switch (row.*) {
                 .reject => {
                     row.* = .{ .reduce = production };
@@ -103,7 +103,7 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
             try self.goto_handler.goto(self.allocator, nt, state);
         }
         pub fn shift(self: *@This(), terminal: sym.Terminals.Id, state: lr0.InternedStates.Id) Error!void {
-            const row = &self.action_table.items[self.action_table.items.len - 1];
+            const row = self.action_table.lastPtr().?;
             switch (row.*) {
                 .reject => {
                     row.* = .{ .shift = .empty };

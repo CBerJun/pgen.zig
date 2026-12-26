@@ -82,7 +82,7 @@ pub const DefUse = struct {
 };
 
 /// Compute if each nonterminal can derive epsilon. Relies on a valid `DefUse`.
-pub fn nullableAnalysis(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, def_use: DefUse, allocator: std.mem.Allocator) std.mem.Allocator.Error!std.DynamicBitSetUnmanaged {
+pub fn nullableAnalysis(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, def_use: DefUse, allocator: std.mem.Allocator) std.mem.Allocator.Error!std.bit_set.Dynamic {
     // We shall use a method similar to topological sort.
     // Maintain a counter for each production, initially set to the
     // number of symbols on RHS.
@@ -90,7 +90,7 @@ pub fn nullableAnalysis(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProduct
     //   Mark the lhs of that production as nullable
     //   For all productions that use this lhs on their rhs, subtract
     //   from their counter the number of occurrences of this lhs
-    var nullable: std.DynamicBitSetUnmanaged = try .initEmpty(allocator, symbol_spec.nonterminals.count);
+    var nullable: std.bit_set.Dynamic = try .initEmpty(allocator, symbol_spec.nonterminals.count);
     errdefer nullable.deinit(allocator);
 
     var count = try allocator.alloc(cfg.CfgProductions.RhsSize, productions.count);
@@ -149,7 +149,7 @@ pub fn nullableAnalysis(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProduct
 ///   union(union(T[x] for x in all nodes in SCC p),
 ///         union(dp(q) for q in all successor SCCs of p))
 /// Now FIRST(u) is just dp(the SCC that u is in).
-pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nullable: std.DynamicBitSetUnmanaged, allocator: std.mem.Allocator) std.mem.Allocator.Error!DpBasedSets {
+pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nullable: std.bit_set.Dynamic, allocator: std.mem.Allocator) std.mem.Allocator.Error!DpBasedSets {
     const graph_impl: digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.TotalRhsSize, void) = try .empty(symbol_spec.nonterminals.count, allocator);
     var graph: digraph.AbstractDigraph(@TypeOf(graph_impl)) = .{ .impl = graph_impl };
     defer graph.impl.deinit(allocator);
@@ -192,7 +192,7 @@ pub const DpBasedSets = struct {
     dp: digraph.ReachDpResult(sym.Nonterminals.Id),
 
     /// Get the set (as a bitset) associated with node `u`.
-    pub fn get(self: @This(), u: sym.Nonterminals.Id) std.DynamicBitSetUnmanaged {
+    pub fn get(self: @This(), u: sym.Nonterminals.Id) std.bit_set.Dynamic {
         return self.dp.get(u, self.tarjan);
     }
 
@@ -215,7 +215,7 @@ pub const DpBasedSets = struct {
 /// union of all the FIRST sets + the terminals that should be included in
 /// FOLLOW(u) due to the above reasoning.
 /// The rest uses the same SCC + dp technique as FIRST.
-pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nullable: std.DynamicBitSetUnmanaged, first_set: DpBasedSets, allocator: std.mem.Allocator) std.mem.Allocator.Error!DpBasedSets {
+pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nullable: std.bit_set.Dynamic, first_set: DpBasedSets, allocator: std.mem.Allocator) std.mem.Allocator.Error!DpBasedSets {
     const graph_impl: digraph.Digraph(sym.Nonterminals.Id, cfg.CfgProductions.TotalRhsSize, void) = try .empty(symbol_spec.nonterminals.count, allocator);
     var graph: digraph.AbstractDigraph(@TypeOf(graph_impl)) = .{ .impl = graph_impl };
     defer graph.impl.deinit(allocator);
@@ -238,7 +238,7 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
 
             // For a single production, we have to work backwards to
             // ensure only one linear scan is done.
-            var running: std.DynamicBitSetUnmanaged = try .initEmpty(allocator, symbol_spec.terminals.count);
+            var running: std.bit_set.Dynamic = try .initEmpty(allocator, symbol_spec.terminals.count);
             defer running.deinit(allocator);
 
             var k = rule.rhs.len - 1;
@@ -461,7 +461,7 @@ pub const Item = struct {
 /// to the set if there is an item of the form "Y -> beta . X gamma".
 /// Let `G` be `firstGraph(...)`. `tarjan` must be `G.tarjanScc(...)`.
 /// `first_reachability` must be `G.reachability(tarjan, ...)`.
-pub fn reachableNtsAfterDot(ans: *std.DynamicBitSetUnmanaged, compact_items: CompactItems, tarjan: digraph.TarjanSccResult(sym.Nonterminals.Id), first_reachability: digraph.ReachDpResult(sym.Nonterminals.Id), core_set: []const CompactItems.Id) void {
+pub fn reachableNtsAfterDot(ans: *std.bit_set.Dynamic, compact_items: CompactItems, tarjan: digraph.TarjanSccResult(sym.Nonterminals.Id), first_reachability: digraph.ReachDpResult(sym.Nonterminals.Id), core_set: []const CompactItems.Id) void {
     ans.unsetAll();
     for (core_set) |item| {
         switch (compact_items.info[item]) {
@@ -594,7 +594,7 @@ pub fn lr0(
 
     // "Scratch pad" data structures: These are reset for every state, but they
     // are allocated once outside the state iteration loop.
-    var nts_after_dot = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.nonterminals.count);
+    var nts_after_dot = try std.bit_set.Dynamic.initEmpty(allocator, symbol_spec.nonterminals.count);
     defer nts_after_dot.deinit(allocator);
     // This contains incomplete core sets of neighboring states while we are
     // still adding items into them. All neighboring items are appended into
@@ -912,7 +912,7 @@ pub fn DataStructures(comptime fg_record_edge_item: bool) type {
         first_tarjan: ?digraph.TarjanSccResult(sym.Nonterminals.Id) = null,
         first_reachability: ?digraph.ReachDpResult(sym.Nonterminals.Id) = null,
         def_use: ?DefUse = null,
-        nullable: ?std.DynamicBitSetUnmanaged = null,
+        nullable: ?std.bit_set.Dynamic = null,
         first_set: ?DpBasedSets = null,
         follow_set: ?DpBasedSets = null,
 
@@ -958,7 +958,7 @@ pub fn DataStructures(comptime fg_record_edge_item: bool) type {
             return du;
         }
 
-        pub fn getNullable(self: *@This()) std.mem.Allocator.Error!std.DynamicBitSetUnmanaged {
+        pub fn getNullable(self: *@This()) std.mem.Allocator.Error!std.bit_set.Dynamic {
             if (self.nullable) |n|
                 return n;
             const n = try nullableAnalysis(self.symbol_spec, self.productions, try self.getDefUse(), self.allocator);

@@ -1,9 +1,9 @@
-//! Zig's std.DynamicBitSetUnmanaged has a few issues that we've decided to
+//! Zig's std.bit_set.Dynamic has a few issues that we've decided to
 //! create our own (but reusing the std's logic). This bitset is also static
 //! in length, which allows certain optimizations.
 //!
 //! This is probably not worth it, unless you are dealing with a LOT of bitsets.
-//! You may want this if you want to use `[]std.DynamicBitSetUnmanaged`.
+//! You may want this if you want to use `[]std.bit_set.Dynamic`.
 
 const std = @import("std");
 
@@ -13,12 +13,12 @@ const std = @import("std");
 pub const Bitset = struct {
     masks: [*]MaskInt,
 
-    pub const MaskInt = std.DynamicBitSetUnmanaged.MaskInt;
+    pub const MaskInt = std.bit_set.Dynamic.MaskInt;
     pub const mask_bits = @typeInfo(MaskInt).int.bits;
 
     /// Masks needed to store `n` bits
     pub fn masksNeeded(n: usize) usize {
-        return std.math.divCeil(usize, n, mask_bits) catch unreachable;
+        return @divCeil(n, mask_bits);
     }
 
     /// Missing from the std bitset.
@@ -34,7 +34,7 @@ pub const Bitset = struct {
     }
 
     /// Borrowed masks from `std_bitset`.
-    pub fn fromStd(std_bitset: std.DynamicBitSetUnmanaged) @This() {
+    pub fn fromStd(std_bitset: std.bit_set.Dynamic) @This() {
         return .{ .masks = std_bitset.masks };
     }
 
@@ -54,7 +54,7 @@ pub const Bitset = struct {
         return self.masks[0..masksNeeded(length)];
     }
 
-    pub fn toStd(self: @This(), length: usize) std.DynamicBitSetUnmanaged {
+    pub fn toStd(self: @This(), length: usize) std.bit_set.Dynamic {
         return .{ .bit_length = length, .masks = self.masks };
     }
 
@@ -87,10 +87,10 @@ pub const Bitset = struct {
     /// here unless Zig makes it self: @This().
     pub fn Iterator(comptime options: std.bit_set.IteratorOptions) type {
         return struct {
-            bitset_instance: std.DynamicBitSetUnmanaged,
-            it: std.DynamicBitSetUnmanaged.Iterator(options),
+            bitset_instance: std.bit_set.Dynamic,
+            it: std.bit_set.Dynamic.Iterator(options),
 
-            pub fn make(std_bitset: std.DynamicBitSetUnmanaged) @This() {
+            pub fn make(std_bitset: std.bit_set.Dynamic) @This() {
                 return .{ .bitset_instance = std_bitset, .it = undefined };
             }
 

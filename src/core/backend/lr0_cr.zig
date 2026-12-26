@@ -153,7 +153,7 @@ fn ActionHandler(comptime ConflictResolver: type) type {
         const ActionError = error{LrConflict} || std.mem.Allocator.Error || ConflictResolver.Error;
 
         fn currentRow(self: @This()) *ActionRow {
-            return &self.action_table.items[self.action_table.items.len - 1];
+            return self.action_table.lastPtr().?;
         }
         // Remember reduce callbacks get called prior to shift callbacks for
         // any given state.

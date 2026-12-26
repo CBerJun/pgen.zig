@@ -31,7 +31,7 @@ pub fn SwitchGotoHandler(comptime StateId: type) type {
             try self.goto_table.append(allocator, .empty);
         }
         pub fn goto(self: *@This(), allocator: std.mem.Allocator, nt: sym.Nonterminals.Id, state: StateId) std.mem.Allocator.Error!void {
-            const row = &self.goto_table.items[self.goto_table.items.len - 1];
+            const row = self.goto_table.lastPtr().?;
             try row.append(allocator, .{ .nonterminal = nt, .new_state = state });
         }
         pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, total_states: StateId) std.Io.Writer.Error!void {
@@ -121,7 +121,7 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
             const Offset = isize;
             var t_base = try allocator.alloc(Offset, num_nts);
             defer allocator.free(t_base);
-            var t_no_base = try std.DynamicBitSetUnmanaged.initEmpty(allocator, num_nts);
+            var t_no_base = try std.bit_set.Dynamic.initEmpty(allocator, num_nts);
             defer t_no_base.deinit(allocator);
             // Unlike in `Packer`, we can always share a base since accessing a
             // GOTO entry that has no number in it has undefined behavior.

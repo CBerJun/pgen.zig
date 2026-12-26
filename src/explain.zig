@@ -114,11 +114,11 @@ const NonterminalExplainer = struct {
     cd: *const CfgDumper,
     /// Whether or not to include each nt in explanation.
     /// Length is **the number of non-node-forming nts**.
-    include: std.DynamicBitSetUnmanaged,
+    include: std.bit_set.Dynamic,
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, cd: *const CfgDumper) std.mem.Allocator.Error!@This() {
-        var include = try std.DynamicBitSetUnmanaged.initEmpty(allocator, cd.namelessNtCount());
+        var include = try std.bit_set.Dynamic.initEmpty(allocator, cd.namelessNtCount());
         errdefer include.deinit(allocator);
         return .{
             .cd = cd,

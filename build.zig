@@ -69,7 +69,7 @@ pub fn build(b: *std.Build) void {
             }),
         });
         const run_generate_meta_cfg = b.addRunArtifact(generate_meta_cfg_exe);
-        const meta_cfg = run_generate_meta_cfg.addOutputFileArg("meta_cfg.zig");
+        const meta_cfg = run_generate_meta_cfg.addOutputFileArg2("meta_cfg.zig", .{});
         const meta_cfg_mod = b.createModule(.{
             .root_source_file = meta_cfg,
             .target = b.graph.host,
@@ -91,7 +91,7 @@ pub fn build(b: *std.Build) void {
             }),
         });
         const run_generate_meta_parser = b.addRunArtifact(generate_meta_parser_exe);
-        break :blk run_generate_meta_parser.addOutputFileArg("meta_parser.zig");
+        break :blk run_generate_meta_parser.addOutputFileArg2("meta_parser.zig", .{});
     };
 
     // --- Compile core for target; this is the second time compiling core if

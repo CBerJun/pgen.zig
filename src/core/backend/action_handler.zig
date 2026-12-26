@@ -23,12 +23,12 @@ fn ActionHandlerNoConflict(comptime ConflictHandler: fn (comptime type) type, co
         const BuildingActionRow = struct {
             /// Length is number of terminals; records if each terminal has a
             /// corresponding action. For conflict detection.
-            occupied: std.DynamicBitSetUnmanaged,
+            occupied: std.bit_set.Dynamic,
             /// The actual action row.
             row: ?non_lr0.ActionRow(StateId),
 
             pub fn init(allocator: std.mem.Allocator, num_terminals: sym.Terminals.Id) std.mem.Allocator.Error!@This() {
-                const occupied = try std.DynamicBitSetUnmanaged.initEmpty(allocator, num_terminals);
+                const occupied = try std.bit_set.Dynamic.initEmpty(allocator, num_terminals);
                 errdefer occupied.deinit(allocator);
                 return .{
                     .occupied = occupied,
@@ -94,7 +94,7 @@ fn ActionHandlerNoConflict(comptime ConflictHandler: fn (comptime type) type, co
             self.current_row.occupied.set(terminal);
             try self.current_row.row.?.shifts.append(allocator, .{ .terminal = terminal, .new_state = new_state });
         }
-        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: cfg.CfgProductions.Id) ActionError!void {
+        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.bit_set.Dynamic, production: cfg.CfgProductions.Id) ActionError!void {
             { // Conflict detection
                 var row_copy = try self.current_row.occupied.clone(allocator);
                 defer row_copy.deinit(allocator);
@@ -157,7 +157,7 @@ pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime
         /// Whether the corresponding `lazy` array slot contains a valid entry.
         /// We don't use `[]?LazyEntry` because they costs 4 bytes to be added
         /// per item when only 1 bit of those is needed.
-        has_lazy: std.DynamicBitSetUnmanaged,
+        has_lazy: std.bit_set.Dynamic,
         /// Currently building row.
         current_row: BuildingActionRow,
 
@@ -190,7 +190,7 @@ pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime
                 /// A BBST works here but that's kind of expensive in constant. In
                 /// the end I decided we should just keep bitset from upstream
                 /// (follow set).
-                lookaheads: std.DynamicBitSetUnmanaged,
+                lookaheads: std.bit_set.Dynamic,
 
                 pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
                     self.lookaheads.deinit(allocator);
@@ -212,11 +212,11 @@ pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime
                 self.raw_reduces.deinit(allocator);
             }
 
-            pub fn addReduce(self: *@This(), allocator: std.mem.Allocator, production: cfg.CfgProductions.Id, lookaheads: std.DynamicBitSetUnmanaged) std.mem.Allocator.Error!void {
+            pub fn addReduce(self: *@This(), allocator: std.mem.Allocator, production: cfg.CfgProductions.Id, lookaheads: std.bit_set.Dynamic) std.mem.Allocator.Error!void {
                 if (self.reduce_len == self.raw_reduces.items.len) {
                     // If not enough space, allocate new
                     // initEmpty is not important (bits can be undefined)
-                    var new_lookaheads = try std.DynamicBitSetUnmanaged.initEmpty(allocator, lookaheads.bit_length);
+                    var new_lookaheads = try std.bit_set.Dynamic.initEmpty(allocator, lookaheads.bit_length);
                     errdefer new_lookaheads.deinit(allocator);
                     try self.raw_reduces.append(allocator, .{
                         .lookaheads = new_lookaheads,
@@ -225,7 +225,7 @@ pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime
                 }
                 const group = &self.raw_reduces.items[self.reduce_len];
                 group.production = production;
-                const num_masks = std.math.divCeil(usize, lookaheads.bit_length, @typeInfo(std.DynamicBitSetUnmanaged.MaskInt).int.bits) catch unreachable;
+                const num_masks = @divCeil(lookaheads.bit_length, @typeInfo(std.bit_set.Dynamic.MaskInt).int.bits);
                 @memcpy(group.lookaheads.masks[0..num_masks], lookaheads.masks[0..num_masks]);
                 self.reduce_len += 1;
             }
@@ -280,7 +280,7 @@ pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime
         pub fn init(allocator: std.mem.Allocator, symbol_spec: *const sym.SymbolSpec, conflict_handler: *ConflictHandler(ConflictResolver)) std.mem.Allocator.Error!@This() {
             const lazy = try allocator.alloc(LazyEntry, symbol_spec.terminals.count);
             errdefer allocator.free(lazy);
-            const has_lazy = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
+            const has_lazy = try std.bit_set.Dynamic.initEmpty(allocator, symbol_spec.terminals.count);
             errdefer has_lazy.deinit(allocator);
             return .{
                 .symbol_spec = symbol_spec,
@@ -308,7 +308,7 @@ pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime
         pub fn newState(_: @This()) std.mem.Allocator.Error!void {}
         // Remember reduce callbacks get called prior to shift callbacks for
         // any given state.
-        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: cfg.CfgProductions.Id) ActionError!void {
+        pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.bit_set.Dynamic, production: cfg.CfgProductions.Id) ActionError!void {
             const state: StateId = @intCast(self.action_table.items.len);
             var it = terminals.iterator(.{});
             const group_index = self.current_row.reduce_len;

@@ -230,7 +230,7 @@ pub const DpRRResolver = struct {
     vertex_map: []Vertex,
     /// The lookup table, both indices are ID mapped after `vertex_map`.
     /// [u][v] is set if from `u` you can reach `v`. So [u][u] is always set!
-    lookup: []std.DynamicBitSetUnmanaged,
+    lookup: []std.bit_set.Dynamic,
     /// Allocator for `graph`. Also used for other purposes.
     allocator: std.mem.Allocator,
 
@@ -269,7 +269,7 @@ pub const DpRRResolver = struct {
         }
         // `id` is now the number of relevant nts; `vertex_map` populated
         var lookup_i: Vertex = 0;
-        var lookup = try allocator.alloc(std.DynamicBitSetUnmanaged, id);
+        var lookup = try allocator.alloc(std.bit_set.Dynamic, id);
         errdefer {
             for (0..lookup_i) |i| {
                 lookup[i].deinit(allocator);
@@ -277,7 +277,7 @@ pub const DpRRResolver = struct {
             allocator.free(lookup);
         }
         while (lookup_i < id) : (lookup_i += 1) {
-            lookup[lookup_i] = try std.DynamicBitSetUnmanaged.initEmpty(allocator, id);
+            lookup[lookup_i] = try std.bit_set.Dynamic.initEmpty(allocator, id);
         }
         // Now we just do `Digraph.reachability` except that we are already
         // dealing with an acyclic graph, so no Tarjan SCC needed.

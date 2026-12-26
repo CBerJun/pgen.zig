@@ -271,7 +271,7 @@ fn ActionTablePackerBackend(comptime StateId_: type) type {
                 // Reject has more entries, reject wins
                 self.row_default_state[state] = .use_reject;
             } else {
-                var non_rejects = try std.DynamicBitSetUnmanaged.initEmpty(self.allocator, self.terminals_spec.count);
+                var non_rejects = try std.bit_set.Dynamic.initEmpty(self.allocator, self.terminals_spec.count);
                 defer non_rejects.deinit(self.allocator);
                 for (row.shifts.items) |shift|
                     non_rejects.set(shift.terminal);

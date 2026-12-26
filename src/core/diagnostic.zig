@@ -55,7 +55,7 @@ pub const Aggregator = struct {
         if (level == .fatal)
             self.fatal = true;
         if (self.allocator) |allocator| {
-            const message = std.fmt.allocPrint(allocator, fmt, args) catch {
+            const message = allocator.print(fmt, args) catch {
                 self.oom = true;
                 return;
             };

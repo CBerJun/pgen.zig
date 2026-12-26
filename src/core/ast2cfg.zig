@@ -430,11 +430,11 @@ const AstToCfg = struct {
         const n_nts = self.aux_nt; // aux_nt is total nts once we're done generating CFG
         const entry_nt = self.symbol_spec.nonterminals.entry;
         // Whether each nt is productive:
-        var nt_productive = try std.DynamicBitSetUnmanaged.initEmpty(self.scrap_allocator, n_nts);
+        var nt_productive = try std.bit_set.Dynamic.initEmpty(self.scrap_allocator, n_nts);
         defer nt_productive.deinit(self.scrap_allocator);
         // Whether each production/rule is productive (whether it does not
         // contain any unproductive nts):
-        var rule_productive = try std.DynamicBitSetUnmanaged.initEmpty(self.scrap_allocator, n_rules);
+        var rule_productive = try std.bit_set.Dynamic.initEmpty(self.scrap_allocator, n_rules);
         defer rule_productive.deinit(self.scrap_allocator);
         {
             // Algorithm: similar to Kahn's algorithm for topological sort
@@ -515,7 +515,7 @@ const AstToCfg = struct {
         // referenced by the entry nt.
         // We must find unreachable after finding unproductive since unproductive
         // optimization may introduce new unreachable nts.
-        var reachable: std.DynamicBitSetUnmanaged = undefined;
+        var reachable: std.bit_set.Dynamic = undefined;
         // `reachable` is defined iff `self.prune_unreachable`.
         defer {
             if (self.prune_unreachable) {
@@ -523,7 +523,7 @@ const AstToCfg = struct {
             }
         }
         if (self.prune_unreachable) {
-            reachable = try std.DynamicBitSetUnmanaged.initEmpty(self.scrap_allocator, n_nts);
+            reachable = try std.bit_set.Dynamic.initEmpty(self.scrap_allocator, n_nts);
             // For each nt, all productions that have it as lhs:
             // (Remember the CFG has not been built, so we have to precompute
             // it! Once `CfgProductions` is built this query is free)
@@ -702,7 +702,7 @@ const AstToCfg = struct {
     /// `which` and `nts` (length is # nts) determine which nonterminals are bad.
     /// `message` has a single "{s}" placeholder replaced by the nt list. No
     /// warning emitted if there's no bad nt.
-    fn emitBadNtWarning(self: @This(), nts: std.DynamicBitSetUnmanaged, comptime which: std.bit_set.IteratorOptions.Type, comptime message: []const u8) std.mem.Allocator.Error!void {
+    fn emitBadNtWarning(self: @This(), nts: std.bit_set.Dynamic, comptime which: std.bit_set.IteratorOptions.Type, comptime message: []const u8) std.mem.Allocator.Error!void {
         const bad_cnt = switch (which) {
             .unset => nts.bit_length - nts.count(),
             .set => nts.count(),

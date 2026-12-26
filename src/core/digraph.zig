@@ -35,7 +35,7 @@ pub fn AbstractDigraph(comptime Impl_: type) type {
             // Just a normal DFS
             var stack: std.ArrayList(Impl.V) = .empty;
             defer stack.deinit(allocator);
-            var vis = try std.DynamicBitSetUnmanaged.initEmpty(allocator, self.impl.numVertices());
+            var vis = try std.bit_set.Dynamic.initEmpty(allocator, self.impl.numVertices());
             defer vis.deinit(allocator);
             try stack.append(allocator, from);
             vis.set(from);
@@ -117,7 +117,7 @@ pub fn AbstractDigraph(comptime Impl_: type) type {
             defer stack.deinit(allocator);
             var parent = try allocator.alloc(Impl.V, n);
             defer allocator.free(parent);
-            var visited = try std.DynamicBitSetUnmanaged.initEmpty(allocator, n);
+            var visited = try std.bit_set.Dynamic.initEmpty(allocator, n);
             defer visited.deinit(allocator);
             try stack.append(allocator, origin);
             // `visited.set(origin)` deliberately not done
@@ -206,7 +206,7 @@ pub fn AbstractDigraph(comptime Impl_: type) type {
 
                 while (dfs_stack.items.len > 0) {
                     // `frame` is invalidated if `dfs_stack` changes.
-                    var frame = &dfs_stack.items[dfs_stack.items.len - 1];
+                    var frame = dfs_stack.lastPtr().?;
                     switch (frame.prev_tree) {
                         .no_previous_edge => { // Just entered
                             dfn[frame.node] = timer;
@@ -404,7 +404,7 @@ pub fn ReachDpResult(comptime V: type) type {
         }
 
         /// Get result set for a node; the correct `tarjan` must be passed in
-        pub fn get(self: @This(), u: V, tarjan: TarjanSccResult(V)) std.DynamicBitSetUnmanaged {
+        pub fn get(self: @This(), u: V, tarjan: TarjanSccResult(V)) std.bit_set.Dynamic {
             return self.bitsets.at(tarjan.owner[u]).toStd(self.bitsets.bit_length);
         }
     };
