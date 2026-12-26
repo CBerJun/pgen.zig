@@ -549,22 +549,23 @@ pub const InternedStates = struct {
 /// Backend must implement the following methods (`self: *Backend` omitted):
 /// ```
 /// fn beginTableGen(symbol_spec: *const sym.SymbolSpec, productions: *const cfg.CfgProductions, compact_items: *const CompactItems, states: *const std.ArrayList([]CompactItems.Id), allocator: std.mem.Allocator) E!void
-/// fn beginState() E!void
+/// fn beginState(id: InternedStates.Id) E!void
 /// fn acceptOnEoi() E!void
 /// fn reduce(production: cfg.CfgProductions.Id) E!void
 /// fn goto(nt: sym.Nonterminals.Id, state: InternedStates.Id) E!void
 /// fn shift(terminal: sym.Terminals.Id, state: InternedStates.Id) E!void
-/// fn endTableGen() E!void
+/// fn endState(id: InternedStates.Id) E!void
+/// fn endTableGen(total_states: InternedStates.Id) E!void
 /// ```
 /// where `E` is `Backend.Error || std.mem.Allocator.Error`.
 /// `beginTableGen` is called once at beginning. `endTableGen` is called once
 /// in the end. In the middle describes a sequence of 1 or more states,
 /// labelled consecutively starting from 0. Each state description begins with
-/// `beginState`. Then comes a number of calls to `acceptOnEoi` (accept if
-/// the lookahead is EOI), `reduce` (reduce using a given production, if you
-/// want SLR, backend should only reduce for lookahead in FOLLOW set), `goto`
-/// (GOTO table a.k.a state to go to if a nonterminal is produced), and `shift`
-/// (shift the given token and go to the given state).
+/// `beginState` and ends with `endState`. In the middle are a number of calls
+/// to `acceptOnEoi` (accept if the lookahead is EOI), `reduce` (reduce using a
+/// given production; if you want SLR: backend should only reduce for lookaheads
+/// in FOLLOW set), `goto` (GOTO table a.k.a state to go to if a nonterminal is
+/// produced), and `shift` (shift the given token and go to the given state).
 ///
 /// The calls that indicate the ACTION and GOTO of the state satisfy the
 /// following pattern:
@@ -636,7 +637,7 @@ pub fn lr0(
     var state: InternedStates.Id = 0; // Current state we are working on
     while (state < states.items.len) : (state += 1) {
         const core_set = states.items[state];
-        try backend.beginState();
+        try backend.beginState(state);
 
         // std.debug.print not available on freestanding OS
         if (builtin.target.os.tag != .freestanding and debug_dump_states) {
@@ -798,9 +799,11 @@ pub fn lr0(
                 i = j;
             }
         }
+
+        try backend.endState(state);
     }
 
-    try backend.endTableGen();
+    try backend.endTableGen(state);
 }
 
 /// LR(0) automaton exposing core sets of each state and the outgoing edges
@@ -846,15 +849,13 @@ pub const Automaton = struct {
     /// See `fromCfg`. LR(0) backend used to build the automaton.
     const Backend = struct {
         automaton: *Automaton,
-        /// If we've started the first state.
-        started_first_state: bool,
         /// Current row's successors
         current_succ: std.ArrayList(Edge),
         /// EOI terminal ID
         eoi: sym.Terminals.Id,
 
         pub fn init(automaton: *Automaton) @This() {
-            return .{ .automaton = automaton, .started_first_state = false, .current_succ = .empty, .eoi = undefined };
+            return .{ .automaton = automaton, .current_succ = .empty, .eoi = undefined };
         }
         pub fn deinit(self: *@This()) void {
             self.current_succ.deinit(self.allocator());
@@ -871,19 +872,12 @@ pub const Automaton = struct {
         pub fn beginTableGen(self: *@This(), symbol_spec: *const sym.SymbolSpec, _: *const cfg.CfgProductions, _: *const CompactItems, _: *const std.ArrayList([]const CompactItems.Id), _: std.mem.Allocator) Error!void {
             self.eoi = symbol_spec.terminals.eoi;
         }
-        fn potentialEndOfPreviousRow(self: *@This()) std.mem.Allocator.Error!void {
-            if (!self.started_first_state) {
-                @branchHint(.unlikely);
-                self.started_first_state = true;
-                return;
-            }
+        pub fn beginState(_: @This(), _: InternedStates.Id) std.mem.Allocator.Error!void {}
+        pub fn endState(self: *@This(), _: InternedStates.Id) std.mem.Allocator.Error!void {
             const gpa = self.allocator();
             const slice = try self.arena().dupe(Edge, self.current_succ.items);
             try self.automaton.succ.append(gpa, slice);
             self.current_succ.clearRetainingCapacity();
-        }
-        pub fn beginState(self: *@This()) std.mem.Allocator.Error!void {
-            try self.potentialEndOfPreviousRow();
         }
         pub fn acceptOnEoi(_: @This()) std.mem.Allocator.Error!void {}
         pub fn reduce(_: @This(), _: cfg.CfgProductions.Id) Error!void {}
@@ -896,9 +890,7 @@ pub const Automaton = struct {
             const sources_copy = try self.arena().dupe(Edge.ItemSource, source);
             try self.current_succ.append(self.allocator(), .{ .symbol = .{ .terminal = terminal }, .state = state, .sources = sources_copy });
         }
-        pub fn endTableGen(self: *@This()) std.mem.Allocator.Error!void {
-            try self.potentialEndOfPreviousRow();
-        }
+        pub fn endTableGen(_: *@This(), _: InternedStates.Id) std.mem.Allocator.Error!void {}
     };
 
     /// Build the automaton from a CFG.

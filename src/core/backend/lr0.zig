@@ -76,10 +76,10 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
             // affect correctness.
             self.skeleton.error_recovery_style = .pure_lr0;
         }
-        pub fn beginState(self: *@This()) Error!void {
+        pub fn beginState(self: *@This(), id: lr0.InternedStates.Id) Error!void {
             try self.action_table.append(self.allocator, .reject);
-            try self.goto_handler.newState(self.allocator);
-            self.conflict_handler.beginState();
+            try self.goto_handler.newState(id, self.allocator);
+            self.conflict_handler.setCurrentState(id);
         }
         pub fn acceptOnEoi(self: *@This()) Error!void {
             // `state` can be anything.
@@ -117,7 +117,8 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
             }
             try row.shift.append(self.allocator, .{ .terminal = terminal, .new_state = state });
         }
-        pub fn endTableGen(self: *@This()) Error!void {
+        pub fn endState(_: @This(), _: lr0.InternedStates.Id) Error!void {}
+        pub fn endTableGen(self: *@This(), total_states: lr0.InternedStates.Id) Error!void {
             const symbol_spec = self.symbol_spec.?;
             try self.skeleton.writeProlog(symbol_spec, self.productions);
             const actions = self.action_table.items;
@@ -129,8 +130,8 @@ pub fn Lr0BackendNoConflict(comptime GotoHandler: type) type {
                 try lr0ActionTableToListNonRejectTerminals(self.skeleton, actions);
                 try self.skeleton.endMethod();
             }
-            try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
-            try self.skeleton.writeEpilog(self.conflict_handler.state_counter);
+            try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec, total_states);
+            try self.skeleton.writeEpilog(total_states);
         }
     };
 }

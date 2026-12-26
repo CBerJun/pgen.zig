@@ -18,8 +18,6 @@ fn ActionHandlerNoConflict(comptime ConflictHandler: fn (comptime type) type, co
         action_table: std.ArrayList(non_lr0.ActionRow(StateId)),
         /// Current ACTION row we're building, null if none exists
         current_row: BuildingActionRow,
-        /// If we've started the first ACTION row.
-        started_first_row: bool,
 
         /// A row in an ACTION table that is *being built*.
         const BuildingActionRow = struct {
@@ -69,7 +67,6 @@ fn ActionHandlerNoConflict(comptime ConflictHandler: fn (comptime type) type, co
                 .conflict_handler = conflict_handler,
                 .action_table = .empty,
                 .current_row = building_row,
-                .started_first_row = false,
             };
         }
 
@@ -83,16 +80,7 @@ fn ActionHandlerNoConflict(comptime ConflictHandler: fn (comptime type) type, co
 
         pub const ActionError = error{LrConflict} || std.mem.Allocator.Error;
 
-        fn potentialEndOfPreviousRow(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-            if (self.started_first_row) {
-                @branchHint(.likely);
-                try self.action_table.append(allocator, self.current_row.endRow());
-            } else {
-                self.started_first_row = true;
-            }
-        }
-        pub fn newState(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-            try self.potentialEndOfPreviousRow(allocator);
+        pub fn newState(self: *@This()) std.mem.Allocator.Error!void {
             self.current_row.beginRow();
         }
         pub fn shift(self: *@This(), allocator: std.mem.Allocator, terminal: sym.Terminals.Id, new_state: StateId) ActionError!void {
@@ -140,8 +128,8 @@ fn ActionHandlerNoConflict(comptime ConflictHandler: fn (comptime type) type, co
             // New `state` can be any
             return self.shift(allocator, self.symbol_spec.terminals.eoi, 0);
         }
-        pub fn done(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-            try self.potentialEndOfPreviousRow(allocator);
+        pub fn endState(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
+            try self.action_table.append(allocator, self.current_row.endRow());
         }
     };
 }
@@ -172,8 +160,6 @@ pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime
         has_lazy: std.DynamicBitSetUnmanaged,
         /// Currently building row.
         current_row: BuildingActionRow,
-        /// If we've started the first ACTION row.
-        started_first_row: bool,
 
         /// Refers to an ACTION cell that is a reduce. See `.lazy`.
         const LazyEntry = struct {
@@ -303,7 +289,6 @@ pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime
                 .lazy = lazy,
                 .has_lazy = has_lazy,
                 .current_row = .init,
-                .started_first_row = false,
             };
         }
 
@@ -320,19 +305,7 @@ pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime
 
         pub const ActionError = error{LrConflict} || std.mem.Allocator.Error || ConflictResolver.Error;
 
-        fn potentialEndOfPreviousRow(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-            if (self.started_first_row) {
-                @branchHint(.likely);
-                var row = try self.current_row.endRow(allocator);
-                errdefer row.deinit(allocator);
-                try self.action_table.append(allocator, row);
-            } else {
-                self.started_first_row = true;
-            }
-        }
-        pub fn newState(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-            try self.potentialEndOfPreviousRow(allocator);
-        }
+        pub fn newState(_: @This()) std.mem.Allocator.Error!void {}
         // Remember reduce callbacks get called prior to shift callbacks for
         // any given state.
         pub fn reduceMultiple(self: *@This(), allocator: std.mem.Allocator, terminals: std.DynamicBitSetUnmanaged, production: cfg.CfgProductions.Id) ActionError!void {
@@ -413,8 +386,10 @@ pub fn ActionHandler(comptime ConflictHandler: fn (comptime type) type, comptime
             // `new_state` can be anything (shifting on EOI = accept)
             return self.shift(allocator, self.symbol_spec.terminals.eoi, 0);
         }
-        pub fn done(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-            try self.potentialEndOfPreviousRow(allocator);
+        pub fn endState(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
+            var row = try self.current_row.endRow(allocator);
+            errdefer row.deinit(allocator);
+            try self.action_table.append(allocator, row);
         }
     };
 }

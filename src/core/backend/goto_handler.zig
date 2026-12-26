@@ -12,7 +12,6 @@ pub fn SwitchGotoHandler(comptime StateId: type) type {
     return struct {
         /// GOTO[state][nonterminal]
         goto_table: std.ArrayList(std.ArrayList(Entry)) = .empty,
-        num_states: StateId = 0,
 
         /// A single cell in a GOTO table
         const Entry = struct {
@@ -28,15 +27,14 @@ pub fn SwitchGotoHandler(comptime StateId: type) type {
             }
             self.goto_table.deinit(allocator);
         }
-        pub fn newState(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-            self.num_states += 1;
+        pub fn newState(self: *@This(), _: StateId, allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
             try self.goto_table.append(allocator, .empty);
         }
         pub fn goto(self: *@This(), allocator: std.mem.Allocator, nt: sym.Nonterminals.Id, state: StateId) std.mem.Allocator.Error!void {
             const row = &self.goto_table.items[self.goto_table.items.len - 1];
             try row.append(allocator, .{ .nonterminal = nt, .new_state = state });
         }
-        pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec) std.Io.Writer.Error!void {
+        pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, total_states: StateId) std.Io.Writer.Error!void {
             _ = allocator;
             try skeleton.implementGotoTable();
             try skeleton.z.writeLine("return switch (state) {");
@@ -60,7 +58,7 @@ pub fn SwitchGotoHandler(comptime StateId: type) type {
                 try skeleton.z.out.writeAll("},\n");
             }
             // Zig disallows extraneous else prong
-            if (skipped_prong or self.goto_table.items.len < (@as(usize, 1) << @intCast(skeleton.stateBits(self.num_states)))) {
+            if (skipped_prong or self.goto_table.items.len < (@as(usize, 1) << @intCast(skeleton.stateBits(total_states)))) {
                 try skeleton.z.writeLine("else => unreachable");
             }
             skeleton.z.dedent(); // end outer switch
@@ -84,7 +82,8 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
         /// GOTO[nonterminal][state] (note the indices order), initialized upon
         /// `begin` call.
         table: []std.ArrayList(Entry) = undefined,
-        new_state_count: StateId = 0,
+        /// Current state we are working on
+        current_state: StateId = undefined,
 
         /// A single cell in GOTO
         const Entry = struct {
@@ -107,20 +106,16 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
             }
             allocator.free(self.table);
         }
-        pub fn newState(self: *@This(), allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
-            _ = allocator;
-            self.new_state_count += 1;
-        }
-        fn currentState(self: @This()) StateId {
-            return self.new_state_count - 1;
+        pub fn newState(self: *@This(), id: StateId, _: std.mem.Allocator) std.mem.Allocator.Error!void {
+            self.current_state = id;
         }
         pub fn goto(self: *@This(), allocator: std.mem.Allocator, nt: sym.Nonterminals.Id, state: StateId) std.mem.Allocator.Error!void {
-            try self.table[nt].append(allocator, .{ .state = self.currentState(), .new_state = state });
+            try self.table[nt].append(allocator, .{ .state = self.current_state, .new_state = state });
         }
 
         /// Similar logic to `Packer`, but rejecting has undefined behavior, so
         /// more aggressive optimization can be done.
-        pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
+        pub fn writeGotoMethod(self: *@This(), allocator: std.mem.Allocator, skeleton: *ParserSkeleton, symbol_spec: *const sym.SymbolSpec, total_states: StateId) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
             const num_nts = symbol_spec.nonterminals.count;
             // Create temporary tables
             const Offset = isize;
@@ -227,7 +222,8 @@ pub fn PackerGotoHandler(comptime StateId: type) type {
             // - A minimum of minimum base (>= -(maximum state))
             // - A maximum of maximum nonnegative base + maximum terminal
             // state count - 1 is maximum state.
-            const extreme_offset = @as(usize, @intCast(max_nonnegative_base)) + (self.new_state_count - 1);
+            const extreme_state_id = total_states - 1;
+            const extreme_offset = @as(usize, @intCast(max_nonnegative_base)) + extreme_state_id;
             const offset_bits = 1 + std.math.log2_int_ceil(usize, extreme_offset + 1);
             try skeleton.z.printLine("const Offset = i{};", .{offset_bits});
             const packed_len = t_packed.items.len;

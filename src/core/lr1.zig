@@ -690,7 +690,8 @@ pub const PrecomputedClosure = struct {
 /// fn reduce(terminals: Bitset, production: cfg.CfgProductions.Id) E!void
 /// fn goto(nt: sym.Nonterminals.Id, state: InternedStates.Id) E!void
 /// fn shift(terminal: sym.Terminals.Id, state: InternedStates.Id) E!void
-/// fn endTableGen() E!void
+/// fn endState(id: InternedStates.Id) E!void
+/// fn endTableGen(total_states: InternedStates.Id) E!void
 /// ```
 /// where `E` is `Backend.Error || std.mem.Allocator.Error`.
 pub fn lr1(
@@ -880,7 +881,8 @@ pub fn lr1(
                 .nonterminal => |edge_nt| backend.goto(edge_nt, neighbor_state),
             };
         }
+        try backend.endState(state);
     }
 
-    try backend.endTableGen();
+    try backend.endTableGen(state);
 }

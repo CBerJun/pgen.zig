@@ -63,10 +63,9 @@ pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler
 
         pub fn beginState(self: *@This(), id: lr1_core.InternedStates.Id) Error!void {
             // std.debug.print("beginState {}\n", .{id});
-            _ = id;
-            try self.action_handler.newState(self.allocator);
-            try self.goto_handler.newState(self.allocator);
-            self.conflict_handler.beginState();
+            try self.action_handler.newState();
+            try self.goto_handler.newState(id, self.allocator);
+            self.conflict_handler.setCurrentState(id);
         }
         pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: lr1_core.InternedStates.Id) Error!void {
             // std.debug.print("goto {} {}\n", .{ nt, state });
@@ -89,10 +88,12 @@ pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler
             // std.debug.print(" production={}\n", .{production});
             try self.action_handler.reduceMultiple(self.allocator, lookahead.toStd(T), production);
         }
-        pub fn endTableGen(self: *@This()) Error!void {
+        pub fn endState(self: *@This(), _: lr1_core.InternedStates.Id) Error!void {
+            try self.action_handler.endState(self.allocator);
+        }
+        pub fn endTableGen(self: *@This(), total_states: lr1_core.InternedStates.Id) Error!void {
             const symbol_spec = self.symbol_spec.?;
             try self.skeleton.writeProlog(symbol_spec, self.productions);
-            try self.action_handler.done(self.allocator);
             const actions = self.action_handler.action_table.items;
             try switch (self.action_packing) {
                 .@"packed" => non_lr0.actionTableToActionMethodPacked(lr1_core.InternedStates.Id, symbol_spec, actions, self.skeleton, self.allocator),
@@ -102,8 +103,8 @@ pub fn CanonicalLr1Backend(comptime ConflictResolver: type, comptime GotoHandler
                 try non_lr0.actionTableToListNonRejectTerminals(lr1_core.InternedStates.Id, self.skeleton, actions);
                 try self.skeleton.endMethod();
             }
-            try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
-            try self.skeleton.writeEpilog(self.conflict_handler.state_counter);
+            try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec, total_states);
+            try self.skeleton.writeEpilog(total_states);
         }
     };
 }

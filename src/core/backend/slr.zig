@@ -58,10 +58,10 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             self.conflict_handler = .{ .allocator = allocator, .conflict_resolver = self.conflict_resolver };
             self.conflict_handler.beginTableGen(productions, compact_items, states);
         }
-        pub fn beginState(self: *@This()) Error!void {
-            try self.action_handler.newState(self.allocator);
-            try self.goto_handler.newState(self.allocator);
-            self.conflict_handler.beginState();
+        pub fn beginState(self: *@This(), id: lr0_core.InternedStates.Id) Error!void {
+            try self.action_handler.newState();
+            try self.goto_handler.newState(id, self.allocator);
+            self.conflict_handler.setCurrentState(id);
         }
         pub fn goto(self: *@This(), nt: sym.Nonterminals.Id, state: lr0_core.InternedStates.Id) Error!void {
             try self.goto_handler.goto(self.allocator, nt, state);
@@ -78,10 +78,12 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
             // Only reduce if lookahead token is in FOLLOW set of `nt`.
             try self.action_handler.reduceMultiple(self.allocator, follow, production);
         }
-        pub fn endTableGen(self: *@This()) Error!void {
+        pub fn endState(self: *@This(), _: lr0_core.InternedStates.Id) Error!void {
+            try self.action_handler.endState(self.allocator);
+        }
+        pub fn endTableGen(self: *@This(), total_states: lr0_core.InternedStates.Id) Error!void {
             const symbol_spec = self.symbol_spec.?;
             try self.skeleton.writeProlog(symbol_spec, self.productions);
-            try self.action_handler.done(self.allocator);
             const actions = self.action_handler.action_table.items;
             try switch (self.action_packing) {
                 .@"packed" => non_lr0.actionTableToActionMethodPacked(lr0_core.InternedStates.Id, symbol_spec, actions, self.skeleton, self.allocator),
@@ -91,8 +93,8 @@ pub fn SlrBackend(comptime ConflictResolver: type, comptime GotoHandler: type) t
                 try non_lr0.actionTableToListNonRejectTerminals(lr0_core.InternedStates.Id, self.skeleton, actions);
                 try self.skeleton.endMethod();
             }
-            try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec);
-            try self.skeleton.writeEpilog(self.conflict_handler.state_counter);
+            try self.goto_handler.writeGotoMethod(self.allocator, self.skeleton, symbol_spec, total_states);
+            try self.skeleton.writeEpilog(total_states);
         }
     };
 }

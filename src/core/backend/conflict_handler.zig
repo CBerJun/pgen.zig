@@ -38,8 +38,8 @@ pub fn Lr0ConflictHandler(comptime ConflictResolver: type) type {
         states: ?*const std.ArrayList([]const lr0_core.CompactItems.Id) = null,
         /// If there is a conflict, it will be logged to here.
         conflict_report: ?Lr0ConflictReport = null,
-        /// How many times `beginState` has been called
-        state_counter: lr0_core.InternedStates.Id = 0,
+        /// The current state we are working on
+        current_state: lr0_core.InternedStates.Id = undefined,
 
         pub fn deinit(self: *@This()) void {
             if (self.conflict_report) |cr|
@@ -53,8 +53,8 @@ pub fn Lr0ConflictHandler(comptime ConflictResolver: type) type {
             self.states = states;
         }
 
-        pub fn beginState(self: *@This()) void {
-            self.state_counter += 1;
+        pub fn setCurrentState(self: *@This(), state: lr0_core.InternedStates.Id) void {
+            self.current_state = state;
         }
 
         /// `LrConflict` means conflict resolver can't resolve it.
@@ -86,7 +86,7 @@ pub fn Lr0ConflictHandler(comptime ConflictResolver: type) type {
         /// Report and store an *unresolved* conflict *at current state*.
         pub fn report(self: *@This(), action1: common.ReportedAction, action2: common.ReportedAction, lookahead: ?sym.Terminals.Id) std.mem.Allocator.Error!void {
             std.debug.assert(self.conflict_report == null);
-            const core = self.states.?.items[self.state_counter - 1];
+            const core = self.states.?.items[self.current_state];
             const materialized_core = try self.allocator.alloc(lr0_core.Item, core.len);
             errdefer self.allocator.free(materialized_core);
             for (core, materialized_core) |item_id, *item_ptr| {
@@ -140,7 +140,7 @@ pub fn Lr1ConflictHandler(comptime ConflictResolver: type) type {
         lr0_compact_items: *const lr0_core.CompactItems = undefined,
         /// If there is a conflict, it will be logged to here.
         conflict_report: ?Lr1ConflictReport = null,
-        state_counter: lr1_core.InternedStates.Id = 0,
+        current_state: lr1_core.InternedStates.Id = undefined,
 
         pub fn deinit(self: *@This()) void {
             if (self.conflict_report) |cr|
@@ -154,8 +154,8 @@ pub fn Lr1ConflictHandler(comptime ConflictResolver: type) type {
             self.states = states;
         }
 
-        pub fn beginState(self: *@This()) void {
-            self.state_counter += 1;
+        pub fn setCurrentState(self: *@This(), state: lr1_core.InternedStates.Id) void {
+            self.current_state = state;
         }
 
         /// `LrConflict` means conflict resolver can't resolve it.
@@ -189,7 +189,7 @@ pub fn Lr1ConflictHandler(comptime ConflictResolver: type) type {
             std.debug.assert(self.conflict_report == null);
             var lr0_state: lr0_core.InternedStates.Id = undefined;
             var lookahead_sets: bitset_mod.BitsetArray = undefined;
-            self.states.?.at(self.state_counter - 1, &lr0_state, &lookahead_sets);
+            self.states.?.at(self.current_state, &lr0_state, &lookahead_sets);
             const lr0_core_items = self.states.?.lr0_states.coreOf(lr0_state);
             const materialized_core = try self.allocator.alloc(lr0_core.Item, lr0_core_items.len);
             errdefer self.allocator.free(materialized_core);
