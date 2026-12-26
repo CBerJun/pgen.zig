@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const bitset_mod = @import("./bitset.zig");
+const Bitset = bitset_mod.Bitset;
 const BitsetArray = bitset_mod.BitsetArray;
 
 /// A convenient immutable directed graph interface contract with graph algorithms.
@@ -268,21 +269,27 @@ pub fn AbstractDigraph(comptime Impl_: type) type {
             const num_sccs: Impl.V = @intCast(tarjan.sccs.len);
             const result: ReachDpResult(Impl.V) = try .init(num_sccs, bit_length, allocator);
             errdefer result.free(allocator);
+            // Even though `successor_sccs` tends to be sparse, we use a bitset
+            // rather than a hashmap, since 1. it's allocation free inside loop
+            // 2. iteration is fast.
+            // Another alternative is adding all to a list and sort, but we
+            // don't know how much memory to allocate in advance.
+            var successor_sccs: Bitset = try .init(num_sccs, allocator);
+            defer successor_sccs.deinit(num_sccs, allocator);
             for (0..num_sccs) |scc_id| { // Reverse topological order
-                // TODO: consider using a bitset for `successor_sccs`?
-                var successor_sccs: std.AutoHashMapUnmanaged(Impl.V, void) = .empty; // SCC ID capped at V
-                defer successor_sccs.deinit(allocator);
+                successor_sccs.clear(num_sccs); // Clear each iteration
                 const ans = result.bitsets.at(scc_id); // Answer for this SCC
                 for (tarjan.membersOf(@intCast(scc_id))) |u| {
                     ans.setUnion(T.at(u), T.bit_length);
                     var it = self.impl.outEdgesOf(u);
                     while (it.next(self.impl, u)) |v| {
-                        try successor_sccs.put(allocator, tarjan.owner[v], {});
+                        successor_sccs.set(tarjan.owner[v], num_sccs);
                     }
                 }
-                var it = successor_sccs.keyIterator();
+                var it = successor_sccs.iterator(num_sccs, .{});
+                it.start();
                 while (it.next()) |succ_scc| {
-                    ans.setUnion(result.bitsets.at(succ_scc.*), T.bit_length);
+                    ans.setUnion(result.bitsets.at(succ_scc), T.bit_length);
                 }
             }
             return result;
@@ -296,21 +303,22 @@ pub fn AbstractDigraph(comptime Impl_: type) type {
             const num_sccs: Impl.V = @intCast(tarjan.sccs.len);
             const result: ReachDpResult(Impl.V) = try .init(num_sccs, n, allocator);
             errdefer result.free(allocator);
+            var successor_sccs: Bitset = try .init(num_sccs, allocator); // see `reachDp`
+            defer successor_sccs.deinit(num_sccs, allocator);
             for (0..num_sccs) |scc_id| { // Reverse topological order
-                // TODO: consider using a bitset for `successor_sccs`?
-                var successor_sccs: std.AutoHashMapUnmanaged(Impl.V, void) = .empty; // SCC ID capped at V
-                defer successor_sccs.deinit(allocator);
+                successor_sccs.clear(num_sccs);
                 const ans = result.bitsets.at(scc_id); // Answer for this SCC
                 for (tarjan.membersOf(@intCast(scc_id))) |u| {
                     ans.set(u, n);
                     var it = self.impl.outEdgesOf(u);
                     while (it.next(self.impl, u)) |v| {
-                        try successor_sccs.put(allocator, tarjan.owner[v], {});
+                        successor_sccs.set(tarjan.owner[v], num_sccs);
                     }
                 }
-                var it = successor_sccs.keyIterator();
+                var it = successor_sccs.iterator(num_sccs, .{});
+                it.start();
                 while (it.next()) |succ_scc| {
-                    ans.setUnion(result.bitsets.at(succ_scc.*), n);
+                    ans.setUnion(result.bitsets.at(succ_scc), n);
                 }
             }
             return result;
