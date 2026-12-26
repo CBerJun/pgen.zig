@@ -2,6 +2,7 @@
 const std = @import("std");
 const pgen_core = @import("pgen_core");
 const meta_cfg = @import("pgen_meta_cfg");
+const meta_skeleton = @import("./meta_skeleton.zig");
 
 pub fn main(init: std.process.Init) !void {
     var gpa: std.heap.DebugAllocator(.{}) = .init;
@@ -36,42 +37,10 @@ pub fn main(init: std.process.Init) !void {
 
     var zig_emitter: pgen_core.backend.ZigEmitter = .init(writer, 4);
     var parser_skeleton: pgen_core.backend.ParserSkeleton = .init(&zig_emitter, .{
-        .token_extra = &.{
-            "payload: union {",
-            "    word: []const u8,",
-            "    str: struct {",
-            "        content: []const u8,",
-            "        suffix: []const u8,",
-            "    },",
-            "    none: void,",
-            "},",
-            "loc: Loc,",
-            "",
-            "/// `ln` and `col` are 0-indexed.",
-            "pub const Loc = struct {",
-            "    ln: usize,",
-            "    col: usize,",
-            "",
-            "    pub const start: @This() = .{.ln = 0, .col = 0};",
-            "};",
-            "",
-            "pub fn deinit(self: @This(), allocator: std.mem.Allocator) void {",
-            "    switch (self.tag) {",
-            "        .WORD => allocator.free(self.payload.word),",
-            "        .STRING => {",
-            "            allocator.free(self.payload.str.content);",
-            "            allocator.free(self.payload.str.suffix);",
-            "        },",
-            "        else => {},",
-            "    }",
-            "}",
-        },
-        .cst_owns_token = true,
-        // pgen will not work if anything exceeds u32 range since we
-        // extensively use u32 type in source code (e.g. terminal count).
-        .node_count_bits = 32,
-        // We need `Parser.listAccepted` for fancy parse error diagnostic.
-        .list_accepted = true,
+        .token_extra = meta_skeleton.token_extra,
+        .cst_owns_token = meta_skeleton.cst_owns_token,
+        .node_count_bits = meta_skeleton.node_count_bits,
+        .list_accepted = meta_skeleton.list_accepted,
     });
     var backend: pgen_core.backend.SlrBackend(
         // Meta parser currently does not need conflict resolution

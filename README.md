@@ -74,6 +74,14 @@ Just do `zig build`. Current Zig version is 0.16 (will be ported to higher versi
 
 The input of pgen.zig (which describes a language) is itself a language! So pgen.zig uses itself to parse its own input. Of course, there is a chicken-and-egg problem here so the first parser used to bootstrap pgen.zig was derived from a hand-translation of the grammar into pgen.zig's own internal representation (a CFG object consisting of a `SymbolSpec` and a `CfgProductions`, representing an already-parsed [context-free grammar](https://en.wikipedia.org/wiki/Context-free_grammar)). Despite calling it "hand-translation", the CFG was actually emitted by `src/bootstrap/generate_meta_cfg.zig` during the build process. Then `src/bootstrap/generate_meta_parser.zig` generates the parser from the generated CFG and a selected subset of the pgen.zig library (the "core"). The generated parser is then combined with the core to form the final pgen.zig library. `build.zig` handles all this mess automatically, so that no precompiled binary is needed to bootstrap pgen.zig.
 
+If you'd like to avoid the bootstrapping process (for faster subsequent builds *or* for experimenting with modifying the meta grammar):
+
+1. `zig build generate-meta-parser` to generate a special pgen for making meta grammar (passing the correct options for you).
+2. Explicitly pre-build the meta parser with `generate-meta-parser ./src/bootstrap/meta_grammar.txt <output path>`.
+3. Next time you `zig build`, pass the output Zig file as `-Dprebuilt-meta-parser=...`.
+
+Of course, `generate-meta-parser` itself uses the bootstrap logic but that'd only need to happen once and all subsequent builds (that don't touch the meta grammar generation options) are fast. If you need to modify the meta grammar, you can also just modify the readable grammar, redo step 2 and 3 without worrying about bootstrapping. Passing `-Dprebuilt-meta-parser` to `generate-meta-parser` is allowed but the generated executable will use the old parser.
+
 ### The Web Demo
 
 You can try out a deployed version on [Cloudflare Pages](https://pgenzig.pages.dev/).

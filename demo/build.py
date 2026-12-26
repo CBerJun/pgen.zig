@@ -73,7 +73,7 @@ except ValueError:
 def build_bridge():
     cp = subprocess.run([
         'zig', 'build',
-        '-Denable-demo', '-Dtarget=wasm32-freestanding',
+        'demo-bridge', '-Dtarget=wasm32-freestanding',
         '--prefix', './demo/build/'
     ])
     return cp.returncode
