@@ -5,9 +5,7 @@ const meta_cfg = @import("pgen_meta_cfg");
 const meta_skeleton = @import("./meta_skeleton.zig");
 
 pub fn main(init: std.process.Init) !void {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    const allocator = gpa.allocator();
-    defer _ = gpa.deinit();
+    const allocator = init.gpa;
 
     var arg_it = try init.minimal.args.iterateAllocator(allocator);
     defer arg_it.deinit();

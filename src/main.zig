@@ -2,7 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const pgen = @import("pgen");
 
-var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
+var safe_allocator: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
 
 const BUFFER_SIZE = 4096;
 
@@ -290,12 +290,12 @@ pub fn main(init: std.process.Init) u8 {
     const gpa, const is_debug = gpa: {
         if (builtin.target.os.tag == .wasi) break :gpa .{ std.heap.wasm_allocator, false };
         break :gpa switch (builtin.mode) {
-            .Debug, .ReleaseSafe => .{ debug_allocator.allocator(), true },
-            .ReleaseFast, .ReleaseSmall => .{ std.heap.smp_allocator, false },
+            .debug, .safe => .{ safe_allocator.allocator(), true },
+            .fast, .small => .{ std.heap.smp_allocator, false },
         };
     };
     defer if (is_debug) {
-        _ = debug_allocator.deinit();
+        std.debug.assert(safe_allocator.deinit() == 0);
     };
 
     const stderr_file = std.Io.File.stderr();

@@ -170,7 +170,7 @@ pub const ParserSkeleton = struct {
         }
         self.z.dedent(); // end const lookup
         try self.z.writeLine("};");
-        try self.z.writeLine("const T = @intFromEnum(self);");
+        try self.z.writeLine("const T = @backingInt(self);");
         try self.z.writeLine("if (T < lookup.len) return .{.literal = lookup[T]};");
         try self.z.printLine("if (T == {}) return .eoi;", .{symbol_spec.terminals.eoi});
         try self.z.writeLine("return .named;");
@@ -485,7 +485,7 @@ pub const ParserSkeleton = struct {
         }
         try self.z.writeLine("pub fn feed(self: *@This(), allocator: std.mem.Allocator, token: Token) (Error || std.mem.Allocator.Error)!void {");
         self.z.indent(); // fn feed
-        try self.z.writeLine("const T = @intFromEnum(token.tag);");
+        try self.z.writeLine("const T = @backingInt(token.tag);");
         switch (self.error_recovery_style) {
             .conservative, .clr1 => try self.z.writeLines(
                 // Invariant: We always pause after a successful shift; further
@@ -529,7 +529,7 @@ pub const ParserSkeleton = struct {
             \\pub fn accepts(self: @This(), allocator: std.mem.Allocator, tag: Token.Tag) std.mem.Allocator.Error!bool {
         );
         self.z.indent(); // fn accepts
-        try self.z.writeLine("const T = @intFromEnum(tag);");
+        try self.z.writeLine("const T = @backingInt(tag);");
         switch (self.error_recovery_style) {
             .conservative => try self.z.writeLines(
                 // We just need to simulate 0 or more reduces; once it shifts we
@@ -778,7 +778,7 @@ pub const ParserSkeleton = struct {
             self.z.dedent();
             try self.z.writeLines(
                 \\} else {
-                \\    for (0..std.meta.fields(Token.Tag).len) |terminal| {
+                \\    for (0..@typeInfo(Token.Tag).@"enum".field_names.len) |terminal| {
                 \\        if (!callback(context, @as(Token.TagSize, @intCast(terminal)))) {
                 \\            break;
                 \\        }

@@ -63,7 +63,7 @@ const eoi = total_literal_tokens + enumSize(Terminal);
 const total_tokens = eoi + 1;
 
 fn enumSize(comptime T: anytype) usize {
-    return std.meta.fields(T).len;
+    return @typeInfo(T).@"enum".field_names.len;
 }
 
 // A possible thing on the right hand side of a production.
@@ -75,10 +75,10 @@ const Atom = union(enum) {
 
     fn toStr(self: Atom, w: *std.Io.Writer) std.Io.Writer.Error!void {
         try switch (self) {
-            .nt => |nt| w.print(".{{.nonterminal = {}}}", .{@intFromEnum(nt)}),
-            .sym => |sym| w.print(".{{.terminal = {}}}", .{@intFromEnum(sym)}),
-            .keyword => |kw| w.print(".{{.terminal = {}}}", .{@intFromEnum(kw) + total_sym}),
-            .terminal => |t| w.print(".{{.terminal = {}}}", .{@intFromEnum(t) + total_literal_tokens}),
+            .nt => |nt| w.print(".{{.nonterminal = {}}}", .{@backingInt(nt)}),
+            .sym => |sym| w.print(".{{.terminal = {}}}", .{@backingInt(sym)}),
+            .keyword => |kw| w.print(".{{.terminal = {}}}", .{@backingInt(kw) + total_sym}),
+            .terminal => |t| w.print(".{{.terminal = {}}}", .{@backingInt(t) + total_literal_tokens}),
         };
     }
 };
@@ -129,7 +129,7 @@ const ProductionManager = struct {
     }
 
     pub inline fn prod(self: *@This(), nt: Nt, rhs: anytype) std.mem.Allocator.Error!void {
-        try self.l.items[@intFromEnum(nt)].append(self.allocator, try atomList(self.allocator, rhs));
+        try self.l.items[@backingInt(nt)].append(self.allocator, try atomList(self.allocator, rhs));
         self.n_prods += 1;
     }
 };
@@ -141,14 +141,12 @@ const AuxNtManager = struct {
     pub fn newAux(self: *@This()) std.mem.Allocator.Error!Nt {
         (try self.pm.l.addOne(self.pm.allocator)).* = .empty;
         defer self.cur += 1;
-        return @enumFromInt(self.cur);
+        return @fromBackingInt(@intCast(self.cur));
     }
 };
 
 pub fn main(init: std.process.Init) !void {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    const allocator = gpa.allocator();
-    defer _ = gpa.deinit();
+    const allocator = init.gpa;
 
     var arg_it = try init.minimal.args.iterateAllocator(allocator);
     defer arg_it.deinit();
@@ -194,7 +192,7 @@ pub fn main(init: std.process.Init) !void {
         \\.nonterminals = .{{
         \\.entry = {},
         \\.names = &[_][]const u8{{
-    , .{ total_tokens, eoi, @intFromEnum(Nt.grammar) }); // End .terminals
+    , .{ total_tokens, eoi, @backingInt(Nt.grammar) }); // End .terminals
     try writeEnumNames(writer, Nt);
     try writer.print(
         \\}},

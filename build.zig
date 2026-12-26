@@ -43,7 +43,7 @@ pub fn build(b: *std.Build) void {
         // Interestingly, to bootstrap pgen.zig we need to compile the core twice,
         // once for the host and once for the target. Though sometimes the host and
         // the target are the same.
-        const host_optimize: std.builtin.OptimizeMode = .Debug;
+        const host_optimize: std.lang.Optimize = .debug;
         const bootstrap_config = b.createModule(.{
             .root_source_file = b.path("src/bootstrap/boot_options.zig"),
             .target = b.graph.host,
@@ -154,9 +154,7 @@ pub fn build(b: *std.Build) void {
     const run_cmd = b.addRunArtifact(exe);
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 
     const mod_tests = b.addTest(.{
         .root_module = mod,
