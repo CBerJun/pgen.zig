@@ -623,9 +623,10 @@ pub fn lr0(
     // still adding items into them. All neighboring items are appended into
     // the same array list, since we can tell which neighbor it belongs to
     // using the item before dot for each one. All items are distinct.
-    var neighbor_core_combined = try std.ArrayList(CompactItems.Id).initCapacity(allocator, compact_items.totalItems());
+    const total_items = compact_items.totalItems();
+    var neighbor_core_combined = try std.ArrayList(CompactItems.Id).initCapacity(allocator, total_items);
     defer neighbor_core_combined.deinit(allocator);
-    var neighbor_source = if (lr1_hack) try allocator.alloc(Automaton.Edge.ItemSource, compact_items.totalItems()) else &.{};
+    var neighbor_source = if (lr1_hack) try allocator.alloc(Automaton.Edge.ItemSource, total_items) else &.{};
     defer if (lr1_hack) allocator.free(neighbor_source);
 
     // The "work list" always consists of states labelled from `state` to
@@ -655,6 +656,7 @@ pub fn lr0(
 
         // Iterate through core set, which is a subset of closure
         var accept_on_eoi = false;
+        // [A] `core_item` is increasing
         for (core_set, 0..) |core_item, core_item_index| {
             if (core_item == CompactItems.augmented_1) {
                 @branchHint(.unlikely);
@@ -675,14 +677,20 @@ pub fn lr0(
         // not in core set.
         reachableNtsAfterDot(&nts_after_dot, compact_items, tarjan, first_reachability, core_set);
         var nt_it = nts_after_dot.iterator(.{});
+        // [B] `nt` is increasing
         while (nt_it.next()) |nt| {
             var it = productions.of(symbol_spec, @intCast(nt));
+            // [C] `rule.id` is increasing, and over the outer loop `rule.id` is
+            // also increasing (so `rule.id` from `nt2`'s first `rule` is larger
+            // than `rule.id` from `nt1`'s last `rule`).
             while (it.next()) |rule| {
                 // Dot is always at position 0 for non-core closure item
                 if (rule.rhs.len == 0) {
                     try backend.reduce(rule.id);
                 } else {
                     if (lr1_hack) neighbor_source[neighbor_core_combined.items.len] = .{ .closure = @intCast(nt) };
+                    // [D] Take f(rule_id) = item_id(rule=rule_id, dot=1), then
+                    // f is also monotonically increasing
                     neighbor_core_combined.appendAssumeCapacity(compact_items.idOf(rule.id, 1));
                 }
             }
@@ -695,11 +703,19 @@ pub fn lr0(
         // Sort the entire `neighbor_core_combined` by the symbol before each
         // item's dot. This groups all rules with the same prev symbol together
         // and saves us from using a hashmap!
-        // TODO: If we can get item IDs to follow `CompactItems.idSort` in
-        // `neighbor_core_combined`, then a stable sort would do with a simpler
-        // compare function! That'd require a merge of the items derived from
-        // core and the items derived from closure though (merging two sorted
-        // sequences).
+        //
+        // [E] `CompactItems.idSort` is `std.sort.asc(CompactItems.Id)`.
+        // As a result of [A]-[E] (all are hacky dependencies that can change),
+        // item IDs added by core and those added by closure are *already sorted*
+        // by `CompactItems.idSort`. So we *could have* just merged them, then
+        // done a stable sort using only `symbolBeforeDot` in cmp function.
+        //
+        // HOWEVER, after some tradeoff analysis we retain the current composite
+        // key + unstable sort approach, since the taking the other approach
+        // complicates code, and the primary sort key (the `symbolBeforeDot`)
+        // is already quite expensive and collisions are not that common, so
+        // the extra `CompactItems.idSort` comparison becomes cheap relatively
+        // and it's not worth it to save for that.
         const cmp = struct {
             pub fn cmp(context: CompactItems, x: CompactItems.Id, y: CompactItems.Id) bool {
                 const a = context.symbolBeforeDot(x);
