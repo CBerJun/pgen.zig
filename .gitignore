@@ -1,5 +1,7 @@
 # Build artifacts
 .zig-cache
 zig-out
-/demo/build/
-/demo/dist/
+
+# Dependencies
+node_modules
+zig-pkg

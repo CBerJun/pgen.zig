@@ -1,6 +1,6 @@
 var wasmExports = null;
 
-WebAssembly.instantiateStreaming(fetch("pgen-bridge.wasm")).then(
+WebAssembly.instantiateStreaming(fetch("bridge.wasm")).then(
     (result) => {
         wasmExports = result.instance.exports;
     },

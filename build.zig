@@ -6,10 +6,6 @@ pub fn build(b: *std.Build) void {
         "generate-meta-parser",
         "build a special compiler that accepts just an input file, supplying options to generate pgen.zig's own meta parser",
     );
-    const demo_step = b.step(
-        "demo-bridge",
-        "install web demo bridge (internally used by demo/build.py)",
-    );
 
     // --- Config
     const target = b.standardTargetOptions(.{});
@@ -169,26 +165,4 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
-
-    // --- Web playground/demo
-    // You must target wasm32-freestanding.
-    const wasm_target = b.resolveTargetQuery(.{
-        .cpu_arch = .wasm32,
-        .os_tag = .freestanding,
-    });
-    const demo_bridge = b.addExecutable(.{
-        .name = "pgen-bridge",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("demo/bridge.zig"),
-            .target = wasm_target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "pgen", .module = mod },
-            },
-        }),
-    });
-    demo_bridge.entry = .disabled; // No entry symbol
-    demo_bridge.rdynamic = true; // For `export fn` to be exported in WASM automatically
-    const install_demo_bridge = b.addInstallArtifact(demo_bridge, .{});
-    demo_step.dependOn(&install_demo_bridge.step);
 }
