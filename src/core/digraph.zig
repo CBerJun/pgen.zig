@@ -5,6 +5,8 @@
 //! instead of being implemented on a concrete struct directly.
 
 const std = @import("std");
+const bitset_mod = @import("./bitset.zig");
+const BitsetArray = bitset_mod.BitsetArray;
 
 /// A convenient immutable directed graph interface contract with graph algorithms.
 /// Template for `Impl`:
@@ -261,9 +263,8 @@ pub fn AbstractDigraph(comptime Impl_: type) type {
         /// for each i, the set R[i] defined as
         ///     R[i] := union(T[j] for all nodes j reachable from i in G)
         /// `tarjan` must be returned by `self.tarjanScc()`. T[i] and R[i] are
-        /// bitsets limited to `bit_length` bits.
-        /// TODO: adopt `BitsetArray`
-        pub fn reachDp(self: @This(), T: [*]const std.DynamicBitSetUnmanaged, bit_length: usize, tarjan: TarjanSccResult(Impl.V), allocator: std.mem.Allocator) std.mem.Allocator.Error!ReachDpResult(Impl.V) {
+        /// bitsets limited to `bit_length` bits. `T` is readonly.
+        pub fn reachDp(self: @This(), T: BitsetArray, bit_length: usize, tarjan: TarjanSccResult(Impl.V), allocator: std.mem.Allocator) std.mem.Allocator.Error!ReachDpResult(Impl.V) {
             const num_sccs: Impl.V = @intCast(tarjan.sccs.len);
             const result: ReachDpResult(Impl.V) = try .init(num_sccs, bit_length, allocator);
             errdefer result.free(allocator);
@@ -271,9 +272,9 @@ pub fn AbstractDigraph(comptime Impl_: type) type {
                 // TODO: consider using a bitset for `successor_sccs`?
                 var successor_sccs: std.AutoHashMapUnmanaged(Impl.V, void) = .empty; // SCC ID capped at V
                 defer successor_sccs.deinit(allocator);
-                const ans = &result.bitsets[scc_id]; // Answer for this SCC
+                const ans = result.bitsets.at(scc_id); // Answer for this SCC
                 for (tarjan.membersOf(@intCast(scc_id))) |u| {
-                    ans.setUnion(T[u]);
+                    ans.setUnion(T.at(u), T.bit_length);
                     var it = self.impl.outEdgesOf(u);
                     while (it.next(self.impl, u)) |v| {
                         try successor_sccs.put(allocator, tarjan.owner[v], {});
@@ -281,7 +282,7 @@ pub fn AbstractDigraph(comptime Impl_: type) type {
                 }
                 var it = successor_sccs.keyIterator();
                 while (it.next()) |succ_scc| {
-                    ans.setUnion(result.bitsets[succ_scc.*]);
+                    ans.setUnion(result.bitsets.at(succ_scc.*), T.bit_length);
                 }
             }
             return result;
@@ -291,16 +292,17 @@ pub fn AbstractDigraph(comptime Impl_: type) type {
         /// this is just `reachDp` but with `bit_length = numVertices()` and
         /// `T[i] = <bitset with i-th bit set>`.
         pub fn reachability(self: @This(), tarjan: TarjanSccResult(Impl.V), allocator: std.mem.Allocator) std.mem.Allocator.Error!ReachDpResult(Impl.V) {
+            const n = self.impl.numVertices();
             const num_sccs: Impl.V = @intCast(tarjan.sccs.len);
-            const result: ReachDpResult(Impl.V) = try .init(num_sccs, self.impl.numVertices(), allocator);
+            const result: ReachDpResult(Impl.V) = try .init(num_sccs, n, allocator);
             errdefer result.free(allocator);
             for (0..num_sccs) |scc_id| { // Reverse topological order
                 // TODO: consider using a bitset for `successor_sccs`?
                 var successor_sccs: std.AutoHashMapUnmanaged(Impl.V, void) = .empty; // SCC ID capped at V
                 defer successor_sccs.deinit(allocator);
-                const ans = &result.bitsets[scc_id]; // Answer for this SCC
+                const ans = result.bitsets.at(scc_id); // Answer for this SCC
                 for (tarjan.membersOf(@intCast(scc_id))) |u| {
-                    ans.set(u);
+                    ans.set(u, n);
                     var it = self.impl.outEdgesOf(u);
                     while (it.next(self.impl, u)) |v| {
                         try successor_sccs.put(allocator, tarjan.owner[v], {});
@@ -308,7 +310,7 @@ pub fn AbstractDigraph(comptime Impl_: type) type {
                 }
                 var it = successor_sccs.keyIterator();
                 while (it.next()) |succ_scc| {
-                    ans.setUnion(result.bitsets[succ_scc.*]);
+                    ans.setUnion(result.bitsets.at(succ_scc.*), n);
                 }
             }
             return result;
@@ -380,35 +382,22 @@ pub fn Digraph(comptime V_: type, comptime E_: type, comptime EdgeData: type) ty
 /// See `Digraph.reachDp`.
 pub fn ReachDpResult(comptime V: type) type {
     return struct {
-        // TODO: adopt `BitsetArray`
-        bitsets: []std.DynamicBitSetUnmanaged,
+        /// Owned.
+        bitsets: BitsetArray,
 
-        /// Initialize to all empty sets
+        /// Initialize to empty set for each SCC
         pub fn init(num_sccs: V, bit_length: usize, allocator: std.mem.Allocator) std.mem.Allocator.Error!@This() {
-            const bitsets = try allocator.alloc(std.DynamicBitSetUnmanaged, num_sccs);
-            errdefer allocator.free(bitsets);
-            var i: V = 0;
-            errdefer {
-                while (i > 0) : (i -= 1) {
-                    bitsets[i - 1].deinit(allocator);
-                }
-            }
-            while (i < num_sccs) : (i += 1) {
-                bitsets[i] = try std.DynamicBitSetUnmanaged.initEmpty(allocator, bit_length);
-            }
-            return @This(){ .bitsets = bitsets };
+            const bitsets: BitsetArray = try .initEmpty(allocator, num_sccs, bit_length);
+            return .{ .bitsets = bitsets };
         }
 
         pub fn free(self: @This(), allocator: std.mem.Allocator) void {
-            for (self.bitsets) |*bitset| {
-                bitset.deinit(allocator);
-            }
-            allocator.free(self.bitsets);
+            self.bitsets.deinit(allocator);
         }
 
         /// Get result set for a node; the correct `tarjan` must be passed in
         pub fn get(self: @This(), u: V, tarjan: TarjanSccResult(V)) std.DynamicBitSetUnmanaged {
-            return self.bitsets[tarjan.owner[u]];
+            return self.bitsets.at(tarjan.owner[u]).toStd(self.bitsets.bit_length);
         }
     };
 }

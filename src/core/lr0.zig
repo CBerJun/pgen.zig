@@ -5,6 +5,8 @@ const builtin = @import("builtin");
 const digraph = @import("./digraph.zig");
 const cfg = @import("./cfg.zig");
 const sym = @import("./sym.zig");
+const bitset_mod = @import("./bitset.zig");
+const BitsetArray = bitset_mod.BitsetArray;
 
 /// See `firstGraph`.
 pub fn FirstGraph(comptime record_edge_items: bool) type {
@@ -152,18 +154,8 @@ pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nu
     var graph: digraph.AbstractDigraph(@TypeOf(graph_impl)) = .{ .impl = graph_impl };
     defer graph.impl.deinit(allocator);
 
-    // TODO: use `BitsetArray`
-    const T = try allocator.alloc(std.DynamicBitSetUnmanaged, symbol_spec.nonterminals.count);
-    defer allocator.free(T);
-    var i: sym.Nonterminals.Id = 0;
-    defer {
-        while (i > 0) : (i -= 1) {
-            T[i - 1].deinit(allocator);
-        }
-    }
-    while (i < symbol_spec.nonterminals.count) : (i += 1) {
-        T[i] = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
-    }
+    const T: BitsetArray = try .initEmpty(allocator, symbol_spec.nonterminals.count, symbol_spec.terminals.count);
+    defer T.deinit(allocator);
 
     for (0..symbol_spec.nonterminals.count) |u_usize| {
         const u: sym.Nonterminals.Id = @intCast(u_usize);
@@ -172,7 +164,7 @@ pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nu
             for (rule.rhs) |symbol| {
                 switch (symbol) {
                     .terminal => |tid| {
-                        T[u].set(tid);
+                        T.at(u).set(tid, symbol_spec.terminals.count);
                         break;
                     },
                     .nonterminal => |v| {
@@ -189,11 +181,8 @@ pub fn firstSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, nu
     const tarjan = try graph.tarjanScc(allocator);
     errdefer tarjan.free(allocator);
 
-    const dp = try graph.reachDp(T.ptr, symbol_spec.terminals.count, tarjan, allocator);
-    return .{
-        .tarjan = tarjan,
-        .dp = dp,
-    };
+    const dp = try graph.reachDp(T, symbol_spec.terminals.count, tarjan, allocator);
+    return .{ .tarjan = tarjan, .dp = dp };
 }
 
 /// Encapsulates precomputed FIRST and FOLLOW sets
@@ -231,21 +220,11 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
     var graph: digraph.AbstractDigraph(@TypeOf(graph_impl)) = .{ .impl = graph_impl };
     defer graph.impl.deinit(allocator);
 
-    // TODO: use `BitsetArray`
-    const T = try allocator.alloc(std.DynamicBitSetUnmanaged, symbol_spec.nonterminals.count);
-    defer allocator.free(T);
-    var i: sym.Nonterminals.Id = 0;
-    defer {
-        while (i > 0) : (i -= 1) {
-            T[i - 1].deinit(allocator);
-        }
-    }
-    while (i < symbol_spec.nonterminals.count) : (i += 1) {
-        T[i] = try std.DynamicBitSetUnmanaged.initEmpty(allocator, symbol_spec.terminals.count);
-    }
+    const T: BitsetArray = try .initEmpty(allocator, symbol_spec.nonterminals.count, symbol_spec.terminals.count);
+    defer T.deinit(allocator);
 
     // End of Input can follow entry nt by the augmented production
-    T[symbol_spec.nonterminals.entry].set(symbol_spec.terminals.eoi);
+    T.at(symbol_spec.nonterminals.entry).set(symbol_spec.terminals.eoi, symbol_spec.terminals.count);
 
     for (0..symbol_spec.nonterminals.count) |u_usize| {
         const u: sym.Nonterminals.Id = @intCast(u_usize);
@@ -290,7 +269,7 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
                 if (k > 0) {
                     const prev_symbol = rule.rhs[k - 1];
                     switch (prev_symbol) {
-                        .nonterminal => |nt| T[nt].setUnion(running),
+                        .nonterminal => |nt| T.at(nt).setUnion(.fromStd(running), symbol_spec.terminals.count),
                         .terminal => {},
                     }
                     k -= 1;
@@ -304,11 +283,8 @@ pub fn followSet(symbol_spec: sym.SymbolSpec, productions: cfg.CfgProductions, n
     const tarjan = try graph.tarjanScc(allocator);
     errdefer tarjan.free(allocator);
 
-    const dp = try graph.reachDp(T.ptr, symbol_spec.terminals.count, tarjan, allocator);
-    return .{
-        .tarjan = tarjan,
-        .dp = dp,
-    };
+    const dp = try graph.reachDp(T, symbol_spec.terminals.count, tarjan, allocator);
+    return .{ .tarjan = tarjan, .dp = dp };
 }
 
 /// Compacts all possible LR(0) items of a CFG into dense integer IDs.
