@@ -7,6 +7,8 @@
 const std = @import("std");
 const digraph = @import("./digraph.zig");
 const sym = @import("./sym.zig");
+const bitset_mod = @import("./bitset.zig");
+const BitsetArray = bitset_mod.BitsetArray;
 
 /// A shift-reduce conflict resolver entry, nonterminal (lhs of reduce) + terminal
 pub const ShiftReduceKey = struct {
@@ -230,7 +232,7 @@ pub const DpRRResolver = struct {
     vertex_map: []Vertex,
     /// The lookup table, both indices are ID mapped after `vertex_map`.
     /// [u][v] is set if from `u` you can reach `v`. So [u][u] is always set!
-    lookup: []std.bit_set.Dynamic,
+    lookup: BitsetArray,
     /// Allocator for `graph`. Also used for other purposes.
     allocator: std.mem.Allocator,
 
@@ -268,17 +270,7 @@ pub const DpRRResolver = struct {
             }
         }
         // `id` is now the number of relevant nts; `vertex_map` populated
-        var lookup_i: Vertex = 0;
-        var lookup = try allocator.alloc(std.bit_set.Dynamic, id);
-        errdefer {
-            for (0..lookup_i) |i| {
-                lookup[i].deinit(allocator);
-            }
-            allocator.free(lookup);
-        }
-        while (lookup_i < id) : (lookup_i += 1) {
-            lookup[lookup_i] = try std.bit_set.Dynamic.initEmpty(allocator, id);
-        }
+        var lookup: BitsetArray = try .initEmpty(allocator, id, id);
         // Now we just do `Digraph.reachability` except that we are already
         // dealing with an acyclic graph, so no Tarjan SCC needed.
         {
@@ -289,11 +281,11 @@ pub const DpRRResolver = struct {
                 // Remember to apply the map!
                 const u = vertex_map[nt];
                 if (u == @This().unrelated_nonterminal) continue;
-                lookup[u].set(u);
+                lookup.at(u).set(u, id);
                 for (graph.impl.succ[nt].items(.to)) |nt_v| {
                     const v = vertex_map[nt_v];
                     std.debug.assert(v != @This().unrelated_nonterminal);
-                    lookup[u].setUnion(lookup[v]);
+                    lookup.at(u).setUnion(lookup.at(v), id);
                 }
             }
         }
@@ -306,10 +298,7 @@ pub const DpRRResolver = struct {
 
     pub fn deinit(self: *@This()) void {
         self.allocator.free(self.vertex_map);
-        for (self.lookup) |*bs| {
-            bs.deinit(self.allocator);
-        }
-        self.allocator.free(self.lookup);
+        self.lookup.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -325,9 +314,9 @@ pub const DpRRResolver = struct {
         const v = self.vertex_map[x1];
         if (v == @This().unrelated_nonterminal)
             return null;
-        if (self.lookup[u].isSet(v))
+        if (self.lookup.at(u).isSet(v, self.lookup.bit_length))
             return 0;
-        if (self.lookup[v].isSet(u))
+        if (self.lookup.at(v).isSet(u, self.lookup.bit_length))
             return 1;
         return null;
     }
