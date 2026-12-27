@@ -8,16 +8,16 @@
             .path = "..",
         },
         // Zig compiler itself is a runtime dependency
-        // .zig = .{
-        //     .url = "git+https://codeberg.org/ziglang/zig?ref=0.17.0#7647adab80dd088f4de3610fd245915a912eb6ad",
-        //     .hash = "zig-0.0.0-Fp4XJNPbSg7JHi19U9bkBViqpw1CEGENf1JhYBLHWjMq",
-        // },
+        .zig = .{
+            .url = "git+https://codeberg.org/ziglang/zig?ref=0.17.0#7647adab80dd088f4de3610fd245915a912eb6ad",
+            .hash = "zig-0.0.0-Fp4XJNPbSg7JHi19U9bkBViqpw1CEGENf1JhYBLHWjMq",
+        },
     },
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "src",
-        // "package.json",
-        // "package-lock.json",
+        "package.json",
+        "package-lock.json",
     },
 }

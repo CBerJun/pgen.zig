@@ -88,7 +88,9 @@ You can try out a deployed version on [Cloudflare Pages](https://pgenzig.pages.d
 
 The Web Demo allows you to try pgen.zig in browser. It will generate a parser (in Zig source code) for you. But that's mainly for preview only since you'll need to have a Zig compiler and write downstream code to actually use the generated code.
 
-To build the in-browser demo you need Python (3.10+). Just run `demo/build.py` from the repo root, and the built website is in `demo/dist`. You can then use any HTTP server you like to serve the contents in it. Since we're already using Python, you can do `python -m http.server -d demo/dist` then navigate to `localhost:8000` in your browser to view the demo.
+**Update:** Working on a demo that actually runs the generated parser in browser. It will require Node.js (with some npm dependencies). It also requires the pinned compiler version (0.17.x) to run.
+
+To build the web demo, run `zig build -Drelease` in `demo` directory. Disabling `release` results in a much larger bundle and makes the runtime load bundle overhead high.
 
 ## Technical documentation
 

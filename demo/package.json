@@ -1,0 +1,9 @@
+{
+  "name": "pgen-zig-demo",
+  "type": "module",
+  "dependencies": {
+    "@bjorn3/browser_wasi_shim": "^0.4.2",
+    "@rollup/plugin-node-resolve": "^16.1.0",
+    "rollup": "^5.2.1"
+  }
+}
