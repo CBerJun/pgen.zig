@@ -58,7 +58,7 @@ const packingMap = {
 // ---
 
 // Config input field validation already done
-function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountBits, indentSpaces, listAccepted, pruneUnreachable) {
+function runPgen(input, algorithm, rrResolver, packing, nodeCountBits, indentSpaces, listAccepted, pruneUnreachable) {
     const err = (message) => ({
         stderrText: message,
         stdoutText: "",
@@ -86,9 +86,11 @@ function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountB
         return err("Out of memory");
     }
     new TextEncoder().encodeInto(input, new Uint8Array(memory.buffer, inBuffer, inLen));
+    // cstOwnsToken makes `Parser.deinit` call `Token.deinit` which is undefined
+    // if we don't specify -token-extra.
     pgenRun(
         inBuffer, inLen, stderr, stdout,
-        algorithm, cstOwnsToken, rrResolver, packing,
+        algorithm, /*cstOwnsToken=*/ false, rrResolver, packing,
         nodeCountBits, indentSpaces, listAccepted, pruneUnreachable,
     );
     freeBuffer(inBuffer, inLen);
@@ -186,7 +188,6 @@ async function compileZigCode(srcDirectory) {
 
 async function runCompile() {
     const inputSource = document.getElementById("input-source");
-    const cstOwnsToken = document.getElementById("cst-owns-token");
     const algo = document.getElementById("algo");
     const rrResolverTag = document.getElementById("rr-resolver-tag");
     const packing = document.getElementById("packing");
@@ -210,7 +211,7 @@ async function runCompile() {
             return;
         }
         const {stderrText, stdoutText} = runPgen(
-            inputSource.value, cstOwnsToken.checked,
+            inputSource.value,
             algorithmMap[algo.value],
             rrResolverMap[rrResolverTag.value],
             packingMap[packing.value],
