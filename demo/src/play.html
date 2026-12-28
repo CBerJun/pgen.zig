@@ -135,12 +135,23 @@ precedence {
         <p>Diagnostics:</p>
         <pre id="output-stderr">Errors and warnings are displayed here.</pre>
         <p>Use the generated parser to parse some input:</p>
+        <p>(Explanation: pgen.zig consumes a token list (it's similar to LLM
+            token but still very different!) and emits a parse tree. Currently
+            the web demo can only show if the token list results in a valid
+            parse. Take the first sample grammar on this page (the calculator
+            example): "number" is a valid expression, but "number +" is not,
+            and "number * (number + number)" is valid. Note how pgen.zig does
+            not care about which number it is? All numbers turn into the
+            "number" token. You can type out the token stream using the buttons
+            below, and click "Parse" to see if those tokens are valid according
+            to the supplied grammar. Since this is WIP, the tokens are
+            displayed in a weird format (same format used in the generated
+            parser code): ".*" just means the "*" token.)</p>
         <div id="play-inputs">
             <pre>(This will be replaced by a custom input box and a visualization of the generated parse tree when a compilation succeeds.)</pre>
         </div>
         <p>Output Zig program:</p>
         <pre id="output-stdout">Zig source code will be displayed here, if successful.</pre>
-        <p>How do I use the generated program? You'll have to write some Zig code to use the generated code!</p>
     </div>
 </body>
 

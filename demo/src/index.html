@@ -27,7 +27,7 @@ digit      = "0" | "1" | "2" | "3" | "4"
     <p>Here, quoted text represents literal characters, | means "or," commas join items in sequence, and braces mean "repeat zero or more times." Isn't it like a more powerful version of regular expressions?</p>
     <p>This grammar accepts <span class="code">2 + 3 * 4</span> and <span class="code">(2 + 3) * 4</span>, but rejects <span class="code">2 + * 3</span>. Its structure also places multiplication inside addition's operands, expressing that multiplication takes priority. Parentheses allow an entire expression to act as one factor.</p>
     <p>Your application can then use the parsed structure to calculate a result: 14 for the first expression and 20 for the second. Parsing establishes the structure; your code supplies its meaning. The same separation is useful for interpreting commands, reading structured data, and implementing programming languages.</p>
-    <p>Now you can head to the <a href="play.html">demo page</a> which allows you type in a custom grammar (in pgen.zig's own format) and generate a parser for it (presented as Zig source code).</p>
+    <p>Now you can head to the <a href="play.html">demo page</a> which allows you type in a custom grammar (in pgen.zig's own format), generate a parser (Zig source code) for it, and even try that parser out in your browser!</p>
 </body>
 
 </html>
