@@ -16,3 +16,26 @@
 #output-stdout {
     text-wrap: wrap;
 }
+
+div#play-inputs {
+    border-style: solid;
+    border-width: 2px;
+    border-color: black;
+    padding: 0.5em;
+}
+
+#token-stream-display {
+    display: flex;
+    flex-direction: row;
+    gap: 0.3em;
+}
+
+#token-stream-display > * {
+    border-style: dotted;
+    border-width: 1px;
+    border-color: black;
+    padding: 0.3em;
+}
+#token-stream-backspace {
+    color: red;
+}

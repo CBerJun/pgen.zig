@@ -108,6 +108,8 @@ function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountB
 let wasiDirectory = null;
 // Precompile zig.wasm since it is instantiated multiple times
 let precompiledZigWasmModule = null;
+// The bytes (array buffer) of template_main.zig (Zig always uses UTF-8)
+let templateMainBytes = null;
 
 async function asyncMain() {
     wasiDirectory = await loadBundle();
@@ -123,6 +125,8 @@ async function asyncMain() {
         throw "no zig.wasm in bundle";
     }
     precompiledZigWasmModule = await WebAssembly.compile(zigWasm.data);
+    const templateResponse = await fetch("template_main.zig");
+    templateMainBytes = await templateResponse.arrayBuffer();
 }
 
 // "/cache" directory for Zig compiler
@@ -192,6 +196,7 @@ async function runCompile() {
     const pruneUnreachable = document.getElementById("prune-unreachable");
     const stderrBox = document.getElementById("output-stderr");
     const stdoutBox = document.getElementById("output-stdout");
+    const playInputsDiv = document.getElementById("play-inputs");
 
     function generateParserSrc() {
         const nodeCountBitsValue = nodeCountBits.valueAsNumber;
@@ -229,32 +234,118 @@ async function runCompile() {
         return new File((new TextEncoder()).encode(string));
     }
 
-    // Test: compile the parser and expose a testing function (count # of
-    // terminals in `Token.Tag`)
-    const srcMap = new Map();
-    srcMap.set("parser.zig", utf8File(parserSrc));
-    srcMap.set("main.zig", utf8File("const psr = @import(\"parser.zig\"); export fn numTerminals() u32 {return @intCast(@typeInfo(psr.Token.Tag).@\"enum\".field_names.len);}"));
-    const compileResult = await compileZigCode(new Directory(srcMap));
-    const compilerTestTextbox = document.getElementById("compiler-test");
+    let compileResult;
+    if (templateMainBytes == null) {
+        compileResult = {"status": "loading"};
+    } else {
+        const srcMap = new Map();
+        srcMap.set("parser.zig", utf8File(parserSrc));
+        srcMap.set("main.zig", new File(templateMainBytes));
+        compileResult = await compileZigCode(new Directory(srcMap));
+    }
+
+    function playInputsError(message) {
+        const errorTextbox = document.createElement('pre');
+        errorTextbox.textContent = message;
+        playInputsDiv.appendChild(errorTextbox);
+    }
+
     if (compileResult.status == "loading") {
-        compilerTestTextbox.textContent = "The compiler is loading. Try again later.";
+        playInputsError("The compiler is loading. Try again later.");
     } else if (compileResult.status == "compileFailed") {
-        compilerTestTextbox.textContent = "Compile failed! This is a bug.";
+        playInputsError("Compile failed! This is a bug.");
     } else if (compileResult.status == "ok") {
         // Now call the testing `numTerminals` function to see if it works!
-        const wasm = await WebAssembly.instantiate(compileResult.wasm);
-        const exports = wasm.instance.exports;
-        const numTerminals = exports.numTerminals();
-        compilerTestTextbox.textContent = `Compiled and read the number of terminals in your grammar successfully: ${numTerminals}!`;
+        const wasmInstantiation = await WebAssembly.instantiate(compileResult.wasm);
+        const exports = wasmInstantiation.instance.exports;
+        try {
+            buildPlayInputs(exports, playInputsDiv);
+        } catch (message) {
+            playInputsDiv.innerHTML = "";
+            playInputsError(message);
+        }
     } else {
         throw "unreachable";
     }
+}
+
+let playInputsState = {};
+
+// Build div.play-inputs interactive box from WASM exports of template_main.zig
+function buildPlayInputs(exports, playInputsDiv) {
+    // We can treat pointers as index into this; don't store .buffer as that
+    // can be detached! Always use `mem.buffer`.
+    const mem = exports.memory;
+    const nullPtr = exports.invalidPtr();
+
+    function utf8String(handle) { // handle must be `*String`
+        if (handle == nullPtr) {
+            throw "WASM out of memory";
+        }
+        const bytes = new Uint8Array(
+            mem.buffer, exports.stringOffset(handle), exports.stringLen(handle)
+        );
+        const content = new TextDecoder().decode(bytes);
+        exports.stringFree(handle);
+        return content;
+    }
+
+    // Place buttons for typing token stream; currently only input and
+    // backspace are available
+    // TODO: insert/cursor in token stream
+    playInputsState.tokenIds = new Array();
+    const numTokenTags = exports.numTokenTags();
+    const tokenButtonsDiv = document.createElement("div");
+    playInputsDiv.appendChild(tokenButtonsDiv);
+    const tokenStreamDisplayHint = document.createElement("p");
+    tokenStreamDisplayHint.textContent = "Input token stream:";
+    playInputsDiv.appendChild(tokenStreamDisplayHint);
+    const tokenStreamDisplayDiv = document.createElement("div");
+    tokenStreamDisplayDiv.id = "token-stream-display";
+    playInputsDiv.appendChild(tokenStreamDisplayDiv);
+    playInputsState.tokenTagNames = new Array();
+    // TODO: don't bring in the EOI token in the future
+    for (let i = 0; i < numTokenTags; ++i) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.onclick = () => addToken(i);
+        const tagName = utf8String(exports.tokenTagName(i));
+        playInputsState.tokenTagNames.push(tagName);
+        button.textContent = tagName;
+        tokenButtonsDiv.appendChild(button);
+    }
+    const backspaceButton = document.createElement("button");
+    backspaceButton.type = "button";
+    backspaceButton.onclick = () => deleteToken();
+    backspaceButton.textContent = "Backspace";
+    backspaceButton.id = "token-stream-backspace";
+    tokenButtonsDiv.appendChild(backspaceButton);
+}
+
+function addToken(tokenId) {
+    playInputsState.tokenIds.push(tokenId);
+    const tokenStreamDisplayDiv = document.getElementById("token-stream-display");
+    const newPre = document.createElement("pre");
+    newPre.textContent = playInputsState.tokenTagNames.at(tokenId);
+    tokenStreamDisplayDiv.appendChild(newPre);
+}
+function deleteToken() {
+    if (playInputsState.tokenIds.length == 0) {
+        return; // nothing to delete
+    }
+    playInputsState.tokenIds.pop();
+    const tokenStreamDisplayDiv = document.getElementById("token-stream-display");
+    tokenStreamDisplayDiv.removeChild(tokenStreamDisplayDiv.lastChild);
 }
 
 // This is called by HTML when the user pushes the `compileButton`.
 export function requestCompile() {
     const compileButton = document.getElementById("compile-button");
     compileButton.disabled = true;
+    const playInputsDiv = document.getElementById("play-inputs");
+    // Last round's result no longer works
+    playInputsDiv.innerHTML = "";
+    playInputsState = {};
     runCompile().finally(() => {
         compileButton.disabled = false;
     });

@@ -102,6 +102,8 @@ pub fn build(b: *std.Build) void {
     // Copy static sources, and everything else is in the bundle
     _ = website_dir.addCopyFile(bundle, "bundle.gz");
     _ = website_dir.addCopyFile(bundle_js, "pgen-demo.bundle.js");
+    // Template main is compiled at website runtime
+    _ = website_dir.addCopyFile(b.path("src/template_main.zig"), "template_main.zig");
     _ = website_dir.addCopyDirectory(b.path("src"), "", .{
         .include_extensions = &.{
             ".html",
