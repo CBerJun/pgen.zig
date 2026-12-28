@@ -135,10 +135,13 @@ precedence {
             <label for="prune-unreachable">Prune unreachable nonterminals and productions:</label>
             <input id="prune-unreachable" type="checkbox" name="prune-unreachable" checked>
         </p>
+        <button type="button" id="compile-button" onclick="pgenDemo.requestCompile()">Compile</button>
         <p>Diagnostics:</p>
         <pre id="output-stderr">Errors and warnings are displayed here.</pre>
         <p>Output Zig program:</p>
         <pre id="output-stdout">Zig source code will be displayed here, if successful.</pre>
+        <p>Testing the compiler:</p>
+        <pre id="compiler-test">Running the parser here requires running Zig compiler in your browser - it is WIP. The compiler is currently bundled and you will see related info here!</pre>
         <p>How do I use the generated program? You'll have to write some Zig code to use the generated code!</p>
         <p>In the future, this might be replaced by a custom input box and a visualization of the generated parse tree (that will require running a Zig compiler in your browser).</p>
     </div>

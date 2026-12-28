@@ -7,7 +7,8 @@
 //      bridge.wasm
 //      zig.wasm
 //      compiler_rt.o
-//      std/
+//      lib/std/
+// We preserve the lib/std/ nesting since that's what Zig expects at runtime.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -46,15 +47,15 @@ indexJson["bridge.wasm"] = addBlob(bridgeWasm);
 indexJson["zig.wasm"] = addBlob(compilerWasm);
 indexJson["compiler_rt.o"] = addBlob(compilerRt);
 
-function exploreStd(dirPath, map) {
+function exploreLib(dirPath, map) {
     const dir = fs.opendirSync(dirPath);
     let dirent;
     while ((dirent = dir.readSync()) !== null) {
         const subpath = path.join(dir.path, dirent.name);
         if (dirent.isDirectory()) {
-            const sub_map = {};
-            exploreStd(subpath, sub_map);
-            map[dirent.name] = sub_map;
+            const subMap = {};
+            exploreLib(subpath, subMap);
+            map[dirent.name] = subMap;
         }
         if (dirent.isFile()) {
             map[dirent.name] = addBlob(fs.readFileSync(subpath));
@@ -63,8 +64,8 @@ function exploreStd(dirPath, map) {
 }
 
 const stdLib = {};
-exploreStd(pathStd, stdLib);
-indexJson["std"] = stdLib;
+exploreLib(pathStd, stdLib);
+indexJson["lib"] = {"std": stdLib};
 
 // Structure of packed data:
 //      4 bytes of index size (little endian)

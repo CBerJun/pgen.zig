@@ -1,5 +1,5 @@
 // Main entry point JS file, will get `rollup`-ed during build time.
-import {File, Directory} from "@bjorn3/browser_wasi_shim";
+import {File, Directory, WASI, PreopenDirectory, ConsoleStdout, OpenFile} from "@bjorn3/browser_wasi_shim";
 
 // Turns a directory tree in bundle to a WASI shim directory content map.
 function expandBundleDir(jsonMap, blob) {
@@ -10,7 +10,7 @@ function expandBundleDir(jsonMap, blob) {
             const [blobOffset, blobLen] = valueRaw;
             value = new File(blob.subarray(blobOffset, blobOffset + blobLen));
         } else {
-            value = expandBundleDir(valueRaw, blob);
+            value = new Directory(expandBundleDir(valueRaw, blob));
         }
         ans.set(name, value);
     }
@@ -39,7 +39,7 @@ async function loadBundle() {
     return await unpackBundle(buffer);
 }
 
-var wasmExports = null;
+var pgenWasmExports = null;
 
 // --- Keep the following tables in sync with bridge.zig!
 const algorithmMap = {
@@ -65,7 +65,7 @@ function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountB
     });
     if (!/^[\x00-\x7F]*$/.test(input))
         return err("ASCII only please");
-    if (wasmExports == null)
+    if (pgenWasmExports == null)
         return err("Loading... Try again later");
     if (input == "")
         return err("Type something...");
@@ -73,7 +73,7 @@ function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountB
         memory, pgenRun, newMessagePtr,
         releaseMessage, newBuffer, freeBuffer,
         messagePtr, messageLen, invalidPtr,
-    } = wasmExports;
+    } = pgenWasmExports;
     const nullPtr = invalidPtr();
     const inLen = input.length;
     const inBuffer = newBuffer(inLen);
@@ -104,30 +104,77 @@ function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountB
     return {stderrText, stdoutText};
 }
 
+let wasiDirectory = null;
+
 async function asyncMain() {
-    const wasiDirectory = await loadBundle();
-    console.log("Loaded wasiDirectory:");
-    console.log(wasiDirectory);
+    wasiDirectory = await loadBundle();
     // Load the bridge to keep today's behavior.
     const bridgeFile = wasiDirectory.contents.get("bridge.wasm");
     if (!(bridgeFile && bridgeFile.data)) {
         throw "no bridge.wasm in bundle";
     }
     const bridgeWasm = await WebAssembly.instantiate(bridgeFile.data);
-    wasmExports = bridgeWasm.instance.exports;
+    pgenWasmExports = bridgeWasm.instance.exports;
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-    // Load all resources
-    asyncMain()
-        .then(() => console.log("Load okay!"))
-        .catch((reason) => {
-            console.error("Oops!");
-            console.log(reason);
-        });
+// "/cache" directory for Zig compiler
+const cacheDirectory = new Map();
 
-    // Frontend work
-    // TODO: replace the debounce with a button for user
+// Compile a source directory. `srcDirectory` is a recursive `Map` like
+// `wasiDirMap`, with "main.zig" which can potentially import other Zig source.
+// The source should `export` functions and not define a `fn main()`.
+async function compileZigCode(srcDirectory) {
+    if (wasiDirectory == null) {
+        return {"status": "loading"};
+    }
+    // Don't use a build script. That requires time to compile the build script etc.
+    const args = [
+        "zig.wasm", "build-exe",
+        "src/main.zig", "compiler_rt.o",
+        "--zig-lib-dir", "lib",
+        "-target", "wasm32-freestanding",
+        // TODO: which optimize level?
+        "-femit-bin=out.wasm", "-fno-entry", "-rdynamic",
+        // We explicitly pass compiler_rt and don't bundle compiler_rt.zig so
+        // must tell Zig not to search for it
+        "-fno-compiler-rt",
+        // To resolve: lib/ubsan_rt.zig:1:1: error: unable to load "ubsan_rt.zig": FileNotFound
+        "-fno-ubsan-rt",
+    ];
+    const fds = [
+        new OpenFile(new File([])), // stdin
+        // TODO: show Zig's stdout/stderr? Normally it shouldn't emit anything
+        ConsoleStdout.lineBuffered(msg => console.log(`zig.wasm stdout: ${msg}`)), // stdout
+        ConsoleStdout.lineBuffered(msg => console.error(`zig.wasm stderr: ${msg}`)), // stderr
+        new PreopenDirectory(".", [
+            ...wasiDirectory.contents,
+            ["src", srcDirectory],
+        ]),
+        // Zig always looks for "/cache"
+        new PreopenDirectory("/cache", cacheDirectory),
+    ];
+    const wasi = new WASI(args, [], fds, {
+        // Otherwise it floods the console with debug log messages:
+        debug: false,
+    });
+    const zigWasm = wasiDirectory.contents.get('zig.wasm').data;
+    // TODO: precompile zig.wasm instead of instantiate()
+    const zigWasmInstantiation = await WebAssembly.instantiate(
+        zigWasm, {wasi_snapshot_preview1: wasi.wasiImport},
+    );
+    const exitCode = wasi.start(zigWasmInstantiation.instance);
+    if (exitCode == 0) {
+        // Retrieve the compiled WASM from WASI
+        const cwd = wasi.fds[3]; // a PreopenDirectory
+        const outFile = cwd.dir.contents.get("out.wasm");
+        if (outFile) {
+            return {"status": "ok", "wasm": outFile.data};
+        }
+    }
+    return {"status": "compileFailed"};
+}
+
+async function runCompile() {
     const inputSource = document.getElementById("input-source");
     const cstOwnsToken = document.getElementById("cst-owns-token");
     const algo = document.getElementById("algo");
@@ -139,8 +186,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const pruneUnreachable = document.getElementById("prune-unreachable");
     const stderrBox = document.getElementById("output-stderr");
     const stdoutBox = document.getElementById("output-stdout");
-    let debounceTimer = null;
-    function goParse() {
+
+    function generateParserSrc() {
         const nodeCountBitsValue = nodeCountBits.valueAsNumber;
         if (!Number.isInteger(nodeCountBitsValue) || nodeCountBitsValue < nodeCountBits.min || nodeCountBitsValue > nodeCountBits.max) {
             stderrBox.textContent = "invalid node count bits";
@@ -163,14 +210,54 @@ document.addEventListener('DOMContentLoaded', () => {
         );
         stderrBox.textContent = (stderrText.length > 0) ? stderrText : "(no error)";
         stdoutBox.textContent = (stdoutText.length > 0) ? stdoutText : "(no output)";
+        return stdoutText;
     }
-    function onInputChanged() {
-        if (debounceTimer != null)
-            clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(goParse, 500);
+
+    const parserSrc = generateParserSrc();
+    if (parserSrc == "") {
+        // stdout is empty when pgen.zig errors
+        return;
     }
-    inputSource.addEventListener('input', onInputChanged);
-    [cstOwnsToken, algo, rrResolverTag, packing, nodeCountBits, indentSpaces, listAccepted, pruneUnreachable].forEach((x) => {
-        x.addEventListener('change', onInputChanged);
+
+    function utf8File(string) {
+        return new File((new TextEncoder()).encode(string));
+    }
+
+    // Test: compile the parser and expose a testing function (count # of
+    // terminals in `Token.Tag`)
+    const srcMap = new Map();
+    srcMap.set("parser.zig", utf8File(parserSrc));
+    srcMap.set("main.zig", utf8File("const psr = @import(\"parser.zig\"); export fn numTerminals() u32 {return @intCast(@typeInfo(psr.Token.Tag).@\"enum\".field_names.len);}"));
+    const compileResult = await compileZigCode(new Directory(srcMap));
+    const compilerTestTextbox = document.getElementById("compiler-test");
+    if (compileResult.status == "loading") {
+        compilerTestTextbox.textContent = "The compiler is loading. Try again later.";
+    } else if (compileResult.status == "compileFailed") {
+        compilerTestTextbox.textContent = "Compile failed! This is a bug.";
+    } else if (compileResult.status == "ok") {
+        // Now call the testing `numTerminals` function to see if it works!
+        const wasm = await WebAssembly.instantiate(compileResult.wasm);
+        const exports = wasm.instance.exports;
+        const numTerminals = exports.numTerminals();
+        compilerTestTextbox.textContent = `Compiled and read the number of terminals in your grammar successfully: ${numTerminals}!`;
+    } else {
+        throw "unreachable";
+    }
+}
+
+// This is called by HTML when the user pushes the `compileButton`.
+export function requestCompile() {
+    const compileButton = document.getElementById("compile-button");
+    compileButton.disabled = true;
+    runCompile().finally(() => {
+        compileButton.disabled = false;
     });
-});
+}
+
+// Load all resources
+asyncMain()
+    .then(() => console.log("Load okay!"))
+    .catch((reason) => {
+        console.error("Oops!");
+        console.log(reason);
+    });
