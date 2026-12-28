@@ -104,7 +104,10 @@ function runPgen(input, cstOwnsToken, algorithm, rrResolver, packing, nodeCountB
     return {stderrText, stdoutText};
 }
 
+// Working directory of WASI (containing std lib etc.)
 let wasiDirectory = null;
+// Precompile zig.wasm since it is instantiated multiple times
+let precompiledZigWasmModule = null;
 
 async function asyncMain() {
     wasiDirectory = await loadBundle();
@@ -115,6 +118,11 @@ async function asyncMain() {
     }
     const bridgeWasm = await WebAssembly.instantiate(bridgeFile.data);
     pgenWasmExports = bridgeWasm.instance.exports;
+    const zigWasm = wasiDirectory.contents.get('zig.wasm');
+    if (!(zigWasm && zigWasm.data)) {
+        throw "no zig.wasm in bundle";
+    }
+    precompiledZigWasmModule = await WebAssembly.compile(zigWasm.data);
 }
 
 // "/cache" directory for Zig compiler
@@ -124,7 +132,7 @@ const cacheDirectory = new Map();
 // `wasiDirMap`, with "main.zig" which can potentially import other Zig source.
 // The source should `export` functions and not define a `fn main()`.
 async function compileZigCode(srcDirectory) {
-    if (wasiDirectory == null) {
+    if (wasiDirectory == null || precompiledZigWasmModule == null) {
         return {"status": "loading"};
     }
     // Don't use a build script. That requires time to compile the build script etc.
@@ -157,12 +165,10 @@ async function compileZigCode(srcDirectory) {
         // Otherwise it floods the console with debug log messages:
         debug: false,
     });
-    const zigWasm = wasiDirectory.contents.get('zig.wasm').data;
-    // TODO: precompile zig.wasm instead of instantiate()
-    const zigWasmInstantiation = await WebAssembly.instantiate(
-        zigWasm, {wasi_snapshot_preview1: wasi.wasiImport},
+    const zigWasmInstance = await WebAssembly.instantiate(
+        precompiledZigWasmModule, {wasi_snapshot_preview1: wasi.wasiImport},
     );
-    const exitCode = wasi.start(zigWasmInstantiation.instance);
+    const exitCode = wasi.start(zigWasmInstance);
     if (exitCode == 0) {
         // Retrieve the compiled WASM from WASI
         const cwd = wasi.fds[3]; // a PreopenDirectory
