@@ -320,6 +320,50 @@ function buildPlayInputs(exports, playInputsDiv) {
     backspaceButton.textContent = "Backspace";
     backspaceButton.id = "token-stream-backspace";
     tokenButtonsDiv.appendChild(backspaceButton);
+
+    // The Parse button and feedback
+
+    function parseInput() {
+        const inputTokens = playInputsState.tokenIds;
+        const parseFeedback = document.getElementById("parse-feedback");
+        const tokenListHandle = exports.tokenListNew(inputTokens.length);
+        if (tokenListHandle == nullPtr) {
+            parseFeedback.textContent = "Out of memory!";
+            return;
+        }
+        for (let i = 0; i < inputTokens.length; ++i) {
+            exports.tokenListSet(tokenListHandle, i, inputTokens.at(i));
+        }
+        const parseResultHandle = exports.parse(tokenListHandle);
+        exports.tokenListFree(tokenListHandle);
+        if (parseResultHandle == nullPtr) {
+            parseFeedback.textContent = "Out of memory!";
+            return;
+        }
+        if (exports.parseResultSuccessful(parseResultHandle)) {
+            parseFeedback.textContent = "Parse successful: the token stream is valid according to the grammar";
+        } else {
+            const pos = exports.parseResultGetFailPos(parseResultHandle);
+            let spot;
+            if (pos == inputTokens.length) {
+                spot = "end of input";
+            } else {
+                spot = `token ${pos} (0-indexed)`;
+            }
+            parseFeedback.textContent = `Parse failed at ${spot}`;
+        }
+        exports.parseResultFree(parseResultHandle);
+    }
+
+    const parseButton = document.createElement("button");
+    parseButton.type = "button";
+    parseButton.textContent = "Parse!";
+    parseButton.onclick = () => parseInput();
+    playInputsDiv.appendChild(parseButton);
+    // TODO: to be replaced by a visualization of the CST
+    const parseFeedback = document.createElement("pre");
+    parseFeedback.id = "parse-feedback";
+    playInputsDiv.appendChild(parseFeedback);
 }
 
 function addToken(tokenId) {
