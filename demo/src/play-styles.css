@@ -31,6 +31,12 @@ div#play-inputs {
     gap: 0.3em;
 }
 
+@keyframes blinking {
+    0% {opacity: 0%;}
+    50% {opacity: 100%;}
+    100% {opacity: 0%;}
+}
+
 #token-stream-edit-dummy-chip,
 #token-stream-edit > .token-chip {
     padding: 0.3em;
@@ -43,6 +49,9 @@ div#play-inputs {
 }
 #token-stream-edit > .token-cursor {
     border-left: solid 1px black;
+    animation-name: blinking;
+    animation-duration: 1s;
+    animation-iteration-count: infinite;
 }
 #token-stream-backspace {
     color: red;
