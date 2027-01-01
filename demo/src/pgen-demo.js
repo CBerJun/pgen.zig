@@ -345,6 +345,22 @@ function buildPlayInputs(exports, playInputsDiv) {
     backspaceButton.id = "token-stream-backspace";
     tokenButtonsDiv.appendChild(backspaceButton);
 
+    // Key binds
+    playInputsDiv.onkeydown = (event) => {
+        if (event.key == "Backspace") {
+            deleteToken();
+            event.stopPropagation();
+        } else if (event.key == "ArrowLeft" && playInputsState.cursor > 0) {
+            playInputsState.cursor -= 1;
+            updateTokenCursor();
+            event.stopPropagation();
+        } else if (event.key == "ArrowRight" && playInputsState.cursor < playInputsState.tokenIds.length) {
+            playInputsState.cursor += 1;
+            updateTokenCursor();
+            event.stopPropagation();
+        }
+    };
+
     // The Parse button and feedback
 
     function parseInput() {
@@ -457,6 +473,7 @@ export function requestCompile() {
     const playInputsDiv = document.getElementById("play-inputs");
     // Last round's result no longer works
     playInputsDiv.innerHTML = "";
+    playInputsDiv.onkeydown = null;
     playInputsState = {};
     runCompile().finally(() => {
         compileButton.disabled = false;
