@@ -304,8 +304,9 @@ function buildPlayInputs(exports, playInputsDiv) {
     const tokenStreamDisplayDiv = document.createElement("div");
     tokenStreamDisplayDiv.id = "token-stream-display";
     playInputsDiv.appendChild(tokenStreamDisplayDiv);
+
     playInputsState.tokenTagNames = new Array();
-    // TODO: don't bring in the EOI token in the future
+    const tokenButtons = new Array();
     for (let i = 0; i < numTokenTags; ++i) {
         const button = document.createElement("button");
         button.type = "button";
@@ -313,8 +314,17 @@ function buildPlayInputs(exports, playInputsDiv) {
         const tagName = utf8String(exports.tokenTagName(i));
         playInputsState.tokenTagNames.push(tagName);
         button.textContent = tagName;
-        tokenButtonsDiv.appendChild(button);
+        tokenButtons.push({btn: button, tokenId: i});
     }
+
+    // Sort and place the buttons in `tokenButtons` onto DOM
+    tokenButtons.sort((a, b) => {
+        const aName = playInputsState.tokenTagNames[a.tokenId];
+        const bName = playInputsState.tokenTagNames[b.tokenId];
+        return aName.localeCompare(bName);
+    });
+    tokenButtons.forEach((o) => tokenButtonsDiv.appendChild(o.btn));
+
     const backspaceButton = document.createElement("button");
     backspaceButton.type = "button";
     backspaceButton.onclick = () => deleteToken();
