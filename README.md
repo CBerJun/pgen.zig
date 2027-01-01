@@ -256,7 +256,7 @@ pub const Token = struct {
         };
 
         /// Runtime reflection
-        pub fn tagInfo(self: @This()) Info
+        pub fn info(self: @This()) Info
     };
 
     /// Assert this token has a certain tag

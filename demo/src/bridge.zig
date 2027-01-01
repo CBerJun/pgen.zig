@@ -1,3 +1,5 @@
+//! The interface from which JS calls pgen.zig itself. This is compiled at
+//! build time instead of at runtime.
 const std = @import("std");
 const pgen = @import("pgen");
 

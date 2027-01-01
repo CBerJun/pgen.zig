@@ -10,6 +10,17 @@ const tokenTagFacts = @typeInfo(psr.Token.Tag).@"enum";
 
 const String = struct {
     s: []const u8,
+    /// Whether buffer `s` is owned by this handle.
+    owned: bool,
+
+    const empty: @This() = .{ .s = &.{}, .owned = false };
+
+    fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+        if (self.owned) {
+            allocator.free(self.s);
+        }
+        self.* = undefined;
+    }
 };
 export fn stringLen(handle: *String) u32 {
     return handle.s.len;
@@ -18,6 +29,7 @@ export fn stringOffset(handle: *String) [*]const u8 {
     return handle.s.ptr;
 }
 export fn stringFree(handle: *String) void {
+    handle.deinit(gpa);
     gpa.destroy(handle);
 }
 
@@ -27,11 +39,42 @@ export fn numTokenTags() u32 {
     return @intCast(tokenTagFacts.field_names.len - 1);
 }
 
-/// Get display name of the token tag with that ID; must be freed
+/// Get display name of the token tag with that ID; must not be the EOI token;
+/// caller must free returned handle, unless it's `invalidPtr()`.
 export fn tokenTagName(id: u32) *String {
-    const handle = gpa.create(String) catch return @ptrCast(@alignCast(invalidPtr()));
-    // TODO: Currently just use the enum tag name as display name.
-    handle.* = .{ .s = @tagName(@as(psr.Token.Tag, @fromBackingInt(@intCast(id)))) };
+    return tokenTagNameInner(id) catch @ptrCast(@alignCast(invalidPtr()));
+}
+fn tokenTagNameInner(id: u32) std.mem.Allocator.Error!*String {
+    const handle = try gpa.create(String);
+    handle.* = .empty; // for error cleanup
+    errdefer {
+        handle.deinit(gpa);
+        gpa.destroy(handle);
+    }
+    const tag: psr.Token.Tag = @fromBackingInt(@intCast(id));
+    // Make display name appear the same as in user source code, using reflection
+    switch (tag.info()) {
+        .literal => |l| {
+            // Displayed as: " + content + " + suffix
+            var suffix: []const u8 = @tagName(l.suffix);
+            if (std.mem.eql(u8, suffix, ".")) { // empty suffix converted to @"."
+                suffix = &.{};
+            }
+            var buffer = try gpa.alloc(u8, 2 + l.content.len + suffix.len);
+            errdefer gpa.free(buffer);
+            buffer[0] = '"';
+            @memcpy(buffer[1..][0..l.content.len], l.content);
+            buffer[l.content.len + 1] = '"';
+            @memcpy(buffer[2 + l.content.len ..], suffix);
+            handle.s = buffer;
+            handle.owned = true;
+        },
+        .named => {
+            handle.s = @tagName(tag);
+            handle.owned = false;
+        },
+        .eoi => unreachable,
+    }
     return handle;
 }
 
@@ -72,7 +115,7 @@ export fn parseResultGetFailPos(handle: *ParseResult) u32 {
 
 /// The main parser entry! Currently just returns if the parse was successful.
 export fn parse(tokens: *TokenList) *ParseResult {
-    return parseInner(tokens) catch return @ptrCast(@alignCast(invalidPtr()));
+    return parseInner(tokens) catch @ptrCast(@alignCast(invalidPtr()));
 }
 fn parseInner(tokens: *TokenList) std.mem.Allocator.Error!*ParseResult {
     const handle = try gpa.create(ParseResult);
