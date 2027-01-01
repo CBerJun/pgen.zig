@@ -291,9 +291,7 @@ function buildPlayInputs(exports, playInputsDiv) {
         return content;
     }
 
-    // Place buttons for typing token stream; currently only input and
-    // backspace are available
-    // TODO: insert/cursor in token stream
+    // Place buttons for typing/editing token stream
     playInputsState.tokenIds = new Array();
     const numTokenTags = exports.numTokenTags();
     const tokenButtonsDiv = document.createElement("div");
@@ -301,9 +299,11 @@ function buildPlayInputs(exports, playInputsDiv) {
     const tokenStreamDisplayHint = document.createElement("p");
     tokenStreamDisplayHint.textContent = "Input token stream:";
     playInputsDiv.appendChild(tokenStreamDisplayHint);
-    const tokenStreamDisplayDiv = document.createElement("div");
-    tokenStreamDisplayDiv.id = "token-stream-display";
-    playInputsDiv.appendChild(tokenStreamDisplayDiv);
+    const tokenStreamEditDiv = document.createElement("div");
+    tokenStreamEditDiv.id = "token-stream-edit";
+    playInputsDiv.appendChild(tokenStreamEditDiv);
+    playInputsState.cursor = 0; // cursor is BEFORE the element with this index
+    updateTokenCursor();
 
     playInputsState.tokenTagNames = new Array();
     const tokenButtons = new Array();
@@ -378,19 +378,45 @@ function buildPlayInputs(exports, playInputsDiv) {
 }
 
 function addToken(tokenId) {
-    playInputsState.tokenIds.push(tokenId);
-    const tokenStreamDisplayDiv = document.getElementById("token-stream-display");
-    const newPre = document.createElement("pre");
-    newPre.textContent = playInputsState.tokenTagNames.at(tokenId);
-    tokenStreamDisplayDiv.appendChild(newPre);
+    const pos = playInputsState.cursor;
+    playInputsState.tokenIds.splice(pos, 0, tokenId);
+    const tokenStreamEditDiv = document.getElementById("token-stream-edit");
+    const chip = document.createElement("pre");
+    chip.textContent = playInputsState.tokenTagNames.at(tokenId);
+    chip.classList.add("token-chip");
+    // Remember the cursor is also an element
+    if (pos + 1 == tokenStreamEditDiv.childElementCount) {
+        tokenStreamEditDiv.appendChild(chip);
+    } else {
+        tokenStreamEditDiv.insertBefore(chip, tokenStreamEditDiv.children.item(pos + 1));
+    }
+    playInputsState.cursor += 1; // cursor moves as you type in more
+    updateTokenCursor();
 }
 function deleteToken() {
-    if (playInputsState.tokenIds.length == 0) {
+    const pos = playInputsState.cursor;
+    if (pos == 0) {
         return; // nothing to delete
     }
-    playInputsState.tokenIds.pop();
-    const tokenStreamDisplayDiv = document.getElementById("token-stream-display");
-    tokenStreamDisplayDiv.removeChild(tokenStreamDisplayDiv.lastChild);
+    playInputsState.tokenIds.splice(pos - 1, 1);
+    const tokenStreamEditDiv = document.getElementById("token-stream-edit");
+    tokenStreamEditDiv.removeChild(tokenStreamEditDiv.children.item(pos - 1));
+    playInputsState.cursor -= 1;
+    updateTokenCursor();
+}
+function updateTokenCursor() {
+    const tokenStreamEditDiv = document.getElementById("token-stream-edit");
+    const cursors = tokenStreamEditDiv.getElementsByClassName("token-cursor");
+    if (cursors.length > 1) throw "unexpected multiple cursors";
+    if (cursors.length == 1) cursors.item(0).remove();
+    const newCursor = document.createElement("div");
+    newCursor.classList.add("token-cursor");
+    const pos = playInputsState.cursor;
+    if (pos == tokenStreamEditDiv.childElementCount) {
+        tokenStreamEditDiv.appendChild(newCursor);
+    } else {
+        tokenStreamEditDiv.insertBefore(newCursor, tokenStreamEditDiv.children.item(pos));
+    }
 }
 
 // This is called by HTML when the user pushes the `compileButton`.
