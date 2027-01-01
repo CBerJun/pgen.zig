@@ -354,10 +354,12 @@ function buildPlayInputs(exports, playInputsDiv) {
             playInputsState.cursor -= 1;
             updateTokenCursor();
             event.stopPropagation();
+            event.preventDefault(); // no scrolling the page
         } else if (event.key == "ArrowRight" && playInputsState.cursor < playInputsState.tokenIds.length) {
             playInputsState.cursor += 1;
             updateTokenCursor();
             event.stopPropagation();
+            event.preventDefault(); // no scrolling the page
         }
     };
 

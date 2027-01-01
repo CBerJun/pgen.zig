@@ -1,3 +1,8 @@
+pre {
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+}
+
 #app {
     display: flex;
     flex-direction: column;
@@ -11,10 +16,6 @@
 
 #output-stderr {
     color: red;
-}
-
-#output-stdout {
-    text-wrap: wrap;
 }
 
 div#play-inputs {
