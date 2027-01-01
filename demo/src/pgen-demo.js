@@ -110,8 +110,8 @@ function runPgen(input, algorithm, rrResolver, packing, nodeCountBits, indentSpa
 let wasiDirectory = null;
 // Precompile zig.wasm since it is instantiated multiple times
 let precompiledZigWasmModule = null;
-// The bytes (array buffer) of template_main.zig (Zig always uses UTF-8)
-let templateMainBytes = null;
+// The bytes (array buffer) of runtime.zig (Zig always uses UTF-8)
+let runtimeZigBytes = null;
 
 async function asyncMain() {
     wasiDirectory = await loadBundle();
@@ -127,8 +127,8 @@ async function asyncMain() {
         throw "no zig.wasm in bundle";
     }
     precompiledZigWasmModule = await WebAssembly.compile(zigWasm.data);
-    const templateResponse = await fetch("template_main.zig");
-    templateMainBytes = await templateResponse.arrayBuffer();
+    const runtimeZigResponse = await fetch("runtime.zig");
+    runtimeZigBytes = await runtimeZigResponse.arrayBuffer();
 }
 
 // "/cache" directory for Zig compiler
@@ -236,12 +236,12 @@ async function runCompile() {
     }
 
     let compileResult;
-    if (templateMainBytes == null) {
+    if (runtimeZigBytes == null) {
         compileResult = {"status": "loading"};
     } else {
         const srcMap = new Map();
         srcMap.set("parser.zig", utf8File(parserSrc));
-        srcMap.set("main.zig", new File(templateMainBytes));
+        srcMap.set("main.zig", new File(runtimeZigBytes));
         compileResult = await compileZigCode(new Directory(srcMap));
     }
 
@@ -272,7 +272,7 @@ async function runCompile() {
 
 let playInputsState = {};
 
-// Build div.play-inputs interactive box from WASM exports of template_main.zig
+// Build div.play-inputs interactive box from WASM exports of runtime.zig
 function buildPlayInputs(exports, playInputsDiv) {
     // We can treat pointers as index into this; don't store .buffer as that
     // can be detached! Always use `mem.buffer`.

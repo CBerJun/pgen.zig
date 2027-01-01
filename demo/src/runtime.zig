@@ -1,5 +1,5 @@
-//! The driver of the generated parser in the web demo, backend to the
-//! play-inputs demo at runtime.
+//! The driver of the generated parser in the web demo (main.zig at runtime),
+//! backend to the play-inputs demo at runtime.
 
 const std = @import("std");
 /// It must import the generated parser this way (see pgen-demo.js)
