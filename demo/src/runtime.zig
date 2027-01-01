@@ -99,9 +99,21 @@ export fn tokenListSet(handle: *TokenList, i: u32, token_id: u32) void {
 }
 
 const ParseResult = union(enum) {
-    success,
+    /// On success, the owned CST parse tree
+    success: psr.CstNode,
     /// Failed at which token
     failed: u32,
+
+    pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+        switch (self.*) {
+            .success => |cst| {
+                var cst_mut = cst;
+                cst_mut.deinit(allocator);
+            },
+            .failed => {},
+        }
+        self.* = undefined;
+    }
 };
 export fn parseResultFree(handle: *ParseResult) void {
     gpa.destroy(handle);
@@ -111,6 +123,42 @@ export fn parseResultSuccessful(handle: *ParseResult) bool {
 }
 export fn parseResultGetFailPos(handle: *ParseResult) u32 {
     return handle.failed;
+}
+// Use `CstNode` directly as the CST handle for JS. Caller does NOT need to
+// free it.
+export fn parseResultGetCst(handle: *ParseResult) *psr.CstNode {
+    return &handle.success;
+}
+
+export fn cstIsInternal(handle: *psr.CstNode) bool {
+    return handle.* == .internal;
+}
+export fn cstNumChildren(handle: *psr.CstNode) u32 {
+    return @intCast(handle.internal.children.len);
+}
+// EOI is never returned since it's not in the CST at all.
+export fn cstGetLeafTag(handle: *psr.CstNode) u32 {
+    return @backingInt(handle.leaf.tag);
+}
+export fn cstGetInternalNtName(handle: *psr.CstNode) *String {
+    const res = gpa.create(String) catch return @ptrCast(@alignCast(invalidPtr()));
+    res.owned = false;
+    res.s = @tagName(handle.internal.nonterminal);
+    return res;
+}
+// Use `NtChildrenIterator` directly as the child iterator for JS.
+export fn cstIterateChildren(handle: *psr.CstNode) *psr.NtChildrenIterator {
+    const it = gpa.create(psr.NtChildrenIterator) catch return @ptrCast(@alignCast(invalidPtr()));
+    it.* = handle.internal.iterator();
+    return it;
+}
+
+// Invalid ptr means no more child.
+export fn cstItGetNext(handle: *psr.NtChildrenIterator) *psr.CstNode {
+    return handle.next() orelse @ptrCast(@alignCast(invalidPtr()));
+}
+export fn cstItFree(handle: *psr.NtChildrenIterator) void {
+    gpa.destroy(handle);
 }
 
 /// The main parser entry! Currently just returns if the parse was successful.
@@ -137,7 +185,7 @@ fn parseInner(tokens: *TokenList) std.mem.Allocator.Error!*ParseResult {
             return handle;
         },
     };
-    handle.* = .success;
+    handle.* = .{ .success = parser.retrieve() };
     return handle;
 }
 

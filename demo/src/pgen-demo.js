@@ -34,7 +34,7 @@ async function unpackBundle(bundleBuffer) {
 async function loadBundle() {
     const response = await fetch("bundle.gz");
     // TODO: error handling?
-    if (!response.ok) throw "fetch bundle.gz failed";
+    if (!response.ok) throw new Error("fetch bundle.gz failed");
     const buffer = await response.arrayBuffer();
     return await unpackBundle(buffer);
 }
@@ -118,13 +118,13 @@ async function asyncMain() {
     // Load the bridge to keep today's behavior.
     const bridgeFile = wasiDirectory.contents.get("bridge.wasm");
     if (!(bridgeFile && bridgeFile.data)) {
-        throw "no bridge.wasm in bundle";
+        throw new Error("no bridge.wasm in bundle");
     }
     const bridgeWasm = await WebAssembly.instantiate(bridgeFile.data);
     pgenWasmExports = bridgeWasm.instance.exports;
     const zigWasm = wasiDirectory.contents.get('zig.wasm');
     if (!(zigWasm && zigWasm.data)) {
-        throw "no zig.wasm in bundle";
+        throw new Error("no zig.wasm in bundle");
     }
     precompiledZigWasmModule = await WebAssembly.compile(zigWasm.data);
     const runtimeZigResponse = await fetch("runtime.zig");
@@ -261,12 +261,12 @@ async function runCompile() {
         const exports = wasmInstantiation.instance.exports;
         try {
             buildPlayInputs(exports, playInputsDiv);
-        } catch (message) {
+        } catch (err) {
             playInputsDiv.innerHTML = "";
-            playInputsError(message);
+            playInputsError(err.message);
         }
     } else {
-        throw "unreachable";
+        throw new Error("unreachable");
     }
 }
 
@@ -281,7 +281,7 @@ function buildPlayInputs(exports, playInputsDiv) {
 
     function utf8String(handle) { // handle must be `*String`
         if (handle == nullPtr) {
-            throw "WASM out of memory";
+            throw new Error("out of memory when retrieving string from WASM");
         }
         const bytes = new Uint8Array(
             mem.buffer, exports.stringOffset(handle), exports.stringLen(handle)
@@ -367,8 +367,11 @@ function buildPlayInputs(exports, playInputsDiv) {
 
     function parseInput() {
         const inputTokens = playInputsState.tokenIds;
-        const parseFeedback = document.getElementById("parse-feedback");
+        const parseResult = document.getElementById("parse-result");
         const tokenListHandle = exports.tokenListNew(inputTokens.length);
+        parseResult.innerHTML = "";
+        const parseFeedback = document.createElement("pre");
+        parseResult.appendChild(parseFeedback);
         if (tokenListHandle == nullPtr) {
             parseFeedback.textContent = "Out of memory!";
             return;
@@ -382,8 +385,59 @@ function buildPlayInputs(exports, playInputsDiv) {
             parseFeedback.textContent = "Out of memory!";
             return;
         }
+
+        function render(li, cstHandle) {
+            if (exports.cstIsInternal(cstHandle)) {
+                const it = exports.cstIterateChildren(cstHandle);
+                if (it == nullPtr) {
+                    throw new Error("out of memory");
+                }
+                const ntTag = document.createElement("pre");
+                ntTag.classList.add("cst-nt-tag");
+                ntTag.textContent = utf8String(exports.cstGetInternalNtName(cstHandle));
+                li.appendChild(ntTag);
+                const ul = document.createElement("ul");
+                ul.classList.add("cst-ul");
+                let childHandle;
+                while ((childHandle = exports.cstItGetNext(it)) != nullPtr) {
+                    const subLi = document.createElement("li");
+                    subLi.classList.add("cst-li");
+                    ul.appendChild(subLi);
+                    render(subLi, childHandle); // recursively render subtree
+                }
+                if (ul.childElementCount > 0) {
+                    li.appendChild(ul);
+                } else {
+                    const derivedFromEpsilon = document.createElement("span");
+                    derivedFromEpsilon.classList.add("cst-derived-from-epsilon");
+                    derivedFromEpsilon.textContent = "(empty)";
+                    li.appendChild(derivedFromEpsilon);
+                }
+                exports.cstItFree(it);
+            } else {
+                const tokenTag = document.createElement("pre");
+                tokenTag.classList.add("cst-token-tag");
+                const tokenId = exports.cstGetLeafTag(cstHandle);
+                tokenTag.textContent = playInputsState.tokenTagNames[tokenId];
+                li.appendChild(tokenTag);
+            }
+        }
+
         if (exports.parseResultSuccessful(parseResultHandle)) {
-            parseFeedback.textContent = "Parse successful: the token stream is valid according to the grammar";
+            parseFeedback.textContent = "Parse successful. See the parse tree below.";
+            // Render the parse tree now
+            const rootUl = document.createElement("ul");
+            rootUl.classList.add("cst-ul");
+            const rootLi = document.createElement("li");
+            rootLi.classList.add("cst-li");
+            rootUl.appendChild(rootLi);
+            try {
+                render(rootLi, exports.parseResultGetCst(parseResultHandle));
+            } catch (err) {
+                console.error(err);
+                parseFeedback.textContent = `Parse successful. Failed to render parse tree: ${err.message}`;
+            }
+            parseResult.appendChild(rootUl);
         } else {
             const pos = exports.parseResultGetFailPos(parseResultHandle);
             let spot;
@@ -402,10 +456,9 @@ function buildPlayInputs(exports, playInputsDiv) {
     parseButton.textContent = "Parse!";
     parseButton.onclick = () => parseInput();
     playInputsDiv.appendChild(parseButton);
-    // TODO: to be replaced by a visualization of the CST
-    const parseFeedback = document.createElement("pre");
-    parseFeedback.id = "parse-feedback";
-    playInputsDiv.appendChild(parseFeedback);
+    const parseResult = document.createElement("div");
+    parseResult.id = "parse-result";
+    playInputsDiv.appendChild(parseResult);
 }
 
 function addToken(tokenId) {
@@ -444,7 +497,7 @@ function deleteToken() {
 function clearTokenCursor() {
     const tokenStreamEditDiv = document.getElementById("token-stream-edit");
     const cursors = tokenStreamEditDiv.getElementsByClassName("token-cursor");
-    if (cursors.length > 1) throw "unexpected multiple cursors";
+    if (cursors.length > 1) throw new Error("unexpected multiple cursors");
     if (cursors.length == 1) cursors.item(0).remove();
 }
 // `chipAtPos` is an optional optimization

@@ -86,11 +86,9 @@ Of course, `generate-meta-parser` itself uses the bootstrap logic but that'd onl
 
 You can try out a deployed version on [Cloudflare Pages](https://pgenzig.pages.dev/).
 
-The Web Demo allows you to try pgen.zig in browser. It will generate a parser (in Zig source code) for you. But that's mainly for preview only since you'll need to have a Zig compiler and write downstream code to actually use the generated code.
+The Web Demo allows you to try pgen.zig in browser. It will generate a parser (in Zig source code), and then also allow you to run the *generated parser* in browser.
 
-**Update:** Working on a demo that actually runs the generated parser in browser. It will require Node.js (with some npm dependencies). It also requires the pinned compiler version (0.17.x) to run.
-
-To build the web demo, run `zig build -Drelease` in `demo` directory. Disabling `release` results in a much larger bundle and makes the runtime load bundle overhead high.
+To build the web demo, you need Node.js (with some npm dependencies), and the pinned compiler version (0.17.x). In `demo` directory, Run `npm install`, then `zig build -Drelease` (it will download dependencies the first time). Disabling `release` results in a much larger bundle and makes the runtime load bundle overhead high.
 
 ## Technical documentation
 
