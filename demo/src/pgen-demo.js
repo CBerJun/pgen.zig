@@ -296,12 +296,25 @@ function buildPlayInputs(exports, playInputsDiv) {
     const numTokenTags = exports.numTokenTags();
     const tokenButtonsDiv = document.createElement("div");
     playInputsDiv.appendChild(tokenButtonsDiv);
-    const tokenStreamDisplayHint = document.createElement("p");
-    tokenStreamDisplayHint.textContent = "Input token stream:";
-    playInputsDiv.appendChild(tokenStreamDisplayHint);
+    const tokenStreamEditHint = document.createElement("p");
+    tokenStreamEditHint.textContent = "Input token stream:";
+    playInputsDiv.appendChild(tokenStreamEditHint);
+    // We need a wrapper so that the edit div still occupies some height even
+    // when there is no `.token-chip`.
+    const tokenStreamEditWrapperDiv = document.createElement("div");
+    tokenStreamEditWrapperDiv.id = "token-stream-edit-wrapper";
+    const dummyChip = document.createElement("pre");
+    dummyChip.textContent = " ";
+    dummyChip.id = "token-stream-edit-dummy-chip";
+    dummyChip.style.visibility = "hidden";
+    tokenStreamEditWrapperDiv.appendChild(dummyChip);
     const tokenStreamEditDiv = document.createElement("div");
+    tokenStreamEditWrapperDiv.appendChild(tokenStreamEditDiv);
     tokenStreamEditDiv.id = "token-stream-edit";
-    playInputsDiv.appendChild(tokenStreamEditDiv);
+    // wrapper fills the row while edit doesn't, as wrapper is the out-most
+    // flex box.
+    tokenStreamEditWrapperDiv.onclick = () => moveTokenCursorToEnd();
+    playInputsDiv.appendChild(tokenStreamEditWrapperDiv);
     playInputsState.cursor = 0; // cursor is BEFORE the element with this index
     updateTokenCursor();
 
@@ -384,6 +397,12 @@ function addToken(tokenId) {
     const chip = document.createElement("pre");
     chip.textContent = playInputsState.tokenTagNames.at(tokenId);
     chip.classList.add("token-chip");
+    chip.onclick = (event) => { // Clicking on an existing chip moves the cursor
+        clearTokenCursor();
+        playInputsState.cursor = Array.from(tokenStreamEditDiv.children).indexOf(chip);
+        updateTokenCursor(chip);
+        event.stopPropagation(); // So the cursor doesn't get sent to end again
+    };
     // Remember the cursor is also an element
     if (pos + 1 == tokenStreamEditDiv.childElementCount) {
         tokenStreamEditDiv.appendChild(chip);
@@ -404,19 +423,31 @@ function deleteToken() {
     playInputsState.cursor -= 1;
     updateTokenCursor();
 }
-function updateTokenCursor() {
+function clearTokenCursor() {
     const tokenStreamEditDiv = document.getElementById("token-stream-edit");
     const cursors = tokenStreamEditDiv.getElementsByClassName("token-cursor");
     if (cursors.length > 1) throw "unexpected multiple cursors";
     if (cursors.length == 1) cursors.item(0).remove();
+}
+// `chipAtPos` is an optional optimization
+function updateTokenCursor(chipAtPos = null) {
+    clearTokenCursor();
     const newCursor = document.createElement("div");
     newCursor.classList.add("token-cursor");
     const pos = playInputsState.cursor;
+    const tokenStreamEditDiv = document.getElementById("token-stream-edit");
     if (pos == tokenStreamEditDiv.childElementCount) {
         tokenStreamEditDiv.appendChild(newCursor);
     } else {
-        tokenStreamEditDiv.insertBefore(newCursor, tokenStreamEditDiv.children.item(pos));
+        if (chipAtPos == null) {
+            chipAtPos = tokenStreamEditDiv.children.item(pos);
+        }
+        tokenStreamEditDiv.insertBefore(newCursor, chipAtPos);
     }
+}
+function moveTokenCursorToEnd() {
+    playInputsState.cursor = playInputsState.tokenIds.length;
+    updateTokenCursor();
 }
 
 // This is called by HTML when the user pushes the `compileButton`.

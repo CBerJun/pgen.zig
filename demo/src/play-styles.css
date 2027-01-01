@@ -24,17 +24,22 @@ div#play-inputs {
     padding: 0.5em;
 }
 
-#token-stream-edit {
+#token-stream-edit,
+#token-stream-edit-wrapper {
     display: flex;
     flex-direction: row;
     gap: 0.3em;
 }
 
+#token-stream-edit-dummy-chip,
+#token-stream-edit > .token-chip {
+    padding: 0.3em;
+}
 #token-stream-edit > .token-chip {
     border-style: dotted;
     border-width: 1px;
     border-color: black;
-    padding: 0.3em;
+    cursor: pointer;
 }
 #token-stream-edit > .token-cursor {
     border-left: solid 1px black;
