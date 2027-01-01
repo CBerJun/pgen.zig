@@ -297,20 +297,20 @@ function buildPlayInputs(exports, playInputsDiv) {
     const tokenButtonsDiv = document.createElement("div");
     playInputsDiv.appendChild(tokenButtonsDiv);
     const tokenStreamEditHint = document.createElement("p");
-    tokenStreamEditHint.textContent = "Input token stream:";
+    tokenStreamEditHint.textContent = "Input tokens (push button to add/backspace; click on token chips to move cursor):";
     playInputsDiv.appendChild(tokenStreamEditHint);
     // We need a wrapper so that the edit div still occupies some height even
     // when there is no `.token-chip`.
     const tokenStreamEditWrapperDiv = document.createElement("div");
     tokenStreamEditWrapperDiv.id = "token-stream-edit-wrapper";
+    const tokenStreamEditDiv = document.createElement("div");
+    tokenStreamEditWrapperDiv.appendChild(tokenStreamEditDiv);
+    tokenStreamEditDiv.id = "token-stream-edit";
     const dummyChip = document.createElement("pre");
     dummyChip.textContent = " ";
     dummyChip.id = "token-stream-edit-dummy-chip";
     dummyChip.style.visibility = "hidden";
     tokenStreamEditWrapperDiv.appendChild(dummyChip);
-    const tokenStreamEditDiv = document.createElement("div");
-    tokenStreamEditWrapperDiv.appendChild(tokenStreamEditDiv);
-    tokenStreamEditDiv.id = "token-stream-edit";
     // wrapper fills the row while edit doesn't, as wrapper is the out-most
     // flex box.
     tokenStreamEditWrapperDiv.onclick = () => moveTokenCursorToEnd();
