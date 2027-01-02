@@ -390,10 +390,6 @@ function buildPlayInputs(exports, playInputsDiv) {
             const r = document.createElement("li");
             r.classList.add("cst-li");
             r.classList.add("collapsed");
-            r.onclick = (event) => {
-                event.stopPropagation(); // otherwise it'd toggle its ancestors
-                r.classList.toggle("collapsed");
-            };
             return r;
         }
 
@@ -407,6 +403,10 @@ function buildPlayInputs(exports, playInputsDiv) {
                 const ntTag = document.createElement("pre");
                 ntTag.classList.add("cst-nt-tag");
                 ntTag.textContent = utf8String(exports.cstGetInternalNtName(cstHandle));
+                ntTag.onclick = (event) => {
+                    event.stopPropagation(); // isn't really necessary
+                    li.classList.toggle("collapsed");
+                };
                 li.appendChild(ntTag);
                 const ul = document.createElement("ul");
                 ul.classList.add("cst-ul");
