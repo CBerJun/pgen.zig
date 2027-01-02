@@ -38,14 +38,14 @@ div#play-inputs {
     100% {opacity: 0%;}
 }
 
-#token-stream-edit-dummy-chip,
-#token-stream-edit > .token-chip {
-    padding: 0.3em;
-}
-#token-stream-edit > .token-chip {
+.token-chip {
+    padding: 0.25em;
     border-style: dotted;
     border-width: 1px;
     border-color: black;
+}
+#token-stream-edit-dummy-chip,
+#token-stream-edit > .token-chip {
     cursor: pointer;
 }
 #token-stream-edit > .token-cursor {
@@ -56,4 +56,27 @@ div#play-inputs {
 }
 #token-stream-backspace {
     color: red;
+}
+
+/* Only the node itself is "clickable", not the entire subtree */
+.cst-nt-tag {
+    cursor: pointer;
+}
+.cst-li.internal.collapsed::marker {
+    content: "+ ";
+}
+.cst-li.internal::marker {
+    font-family: monospace;
+    content: "- ";
+}
+.cst-li.internal.collapsed > :nth-child(2) {
+    display: none;
+}
+
+.cst-li.leaf::marker {
+    content: "* ";
+}
+.cst-token-tag {
+    /* Otherwise the border extends to screen right all the way. */
+    display: inline;
 }

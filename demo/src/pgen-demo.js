@@ -386,8 +386,20 @@ function buildPlayInputs(exports, playInputsDiv) {
             return;
         }
 
+        function newCstLi() {
+            const r = document.createElement("li");
+            r.classList.add("cst-li");
+            r.classList.add("collapsed");
+            r.onclick = (event) => {
+                event.stopPropagation(); // otherwise it'd toggle its ancestors
+                r.classList.toggle("collapsed");
+            };
+            return r;
+        }
+
         function render(li, cstHandle) {
             if (exports.cstIsInternal(cstHandle)) {
+                li.classList.add("internal");
                 const it = exports.cstIterateChildren(cstHandle);
                 if (it == nullPtr) {
                     throw new Error("out of memory");
@@ -400,11 +412,11 @@ function buildPlayInputs(exports, playInputsDiv) {
                 ul.classList.add("cst-ul");
                 let childHandle;
                 while ((childHandle = exports.cstItGetNext(it)) != nullPtr) {
-                    const subLi = document.createElement("li");
-                    subLi.classList.add("cst-li");
+                    const subLi = newCstLi();
                     ul.appendChild(subLi);
                     render(subLi, childHandle); // recursively render subtree
                 }
+                // Second child must hold the collapsible content (see CSS)
                 if (ul.childElementCount > 0) {
                     li.appendChild(ul);
                 } else {
@@ -415,11 +427,19 @@ function buildPlayInputs(exports, playInputsDiv) {
                 }
                 exports.cstItFree(it);
             } else {
+                li.classList.add("leaf");
+                // Otherwise the pre's border extends to screen right all the
+                // way. We can't just set display: inline too as that will give
+                // the wrong margin which causes overlapping chips.
+                const wrapper = document.createElement("p");
+                wrapper.classList.add("cst-token-wrapper");
                 const tokenTag = document.createElement("pre");
                 tokenTag.classList.add("cst-token-tag");
+                tokenTag.classList.add("token-chip");
                 const tokenId = exports.cstGetLeafTag(cstHandle);
                 tokenTag.textContent = playInputsState.tokenTagNames[tokenId];
-                li.appendChild(tokenTag);
+                wrapper.appendChild(tokenTag);
+                li.appendChild(wrapper);
             }
         }
 
@@ -428,8 +448,7 @@ function buildPlayInputs(exports, playInputsDiv) {
             // Render the parse tree now
             const rootUl = document.createElement("ul");
             rootUl.classList.add("cst-ul");
-            const rootLi = document.createElement("li");
-            rootLi.classList.add("cst-li");
+            const rootLi = newCstLi();
             rootUl.appendChild(rootLi);
             try {
                 render(rootLi, exports.parseResultGetCst(parseResultHandle));
