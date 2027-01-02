@@ -90,6 +90,10 @@ The Web Demo allows you to try pgen.zig in browser. It will generate a parser (i
 
 To build the web demo, you need Node.js (with some npm dependencies), and the pinned compiler version (0.17.x). In `demo` directory, Run `npm install`, then `zig build -Drelease` (it will download dependencies the first time). Disabling `release` results in a much larger bundle and makes the runtime load bundle overhead high.
 
+You can also run `zig build -Drelease serve` to serve the website on `localhost:8000` directly.
+
+P.S. You'll see `zig build` print `failed command` when it runs `npx rollup`. It is safe to ignore and your build is successful as long as the exit code of `zig build` is 0. I think it's an upstream wording issue rather than something I should "fix". See [issue 31077 on Zig's Codeberg issue tracker](https://codeberg.org/ziglang/zig/issues/31077).
+
 ## Technical documentation
 
 ### The input and output
